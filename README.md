@@ -6,22 +6,22 @@
 
 Viewers spend channel points or send a donation with a song title. PlayCrowd queues the track, shows who requested it in OBS and resumes your Spotify playlist when the queue clears.
 
-**[Download PlayCrowd RC8 for Windows](https://github.com/GoLsik-web/PlayCrowd/releases/download/0.64.0-rc.8/PlayCrowd-0.64.0-rc.8.zip)** · [Release notes](https://github.com/GoLsik-web/PlayCrowd/releases/tag/0.64.0-rc.8) · [Stable release](https://github.com/GoLsik-web/PlayCrowd/releases/latest)
+**[Download PlayCrowd 0.64.0 for Windows 10 and 11](https://github.com/GoLsik-web/PlayCrowd/releases/download/0.64.0/PlayCrowd-0.64.0.zip)** · [Release notes](https://github.com/GoLsik-web/PlayCrowd/releases/tag/0.64.0)
 
-RC8 is a preview for Windows 10 and 11. It keeps its own settings and queue. The stable 0.63.0 download still uses the original name, `songrequest`.
+Already running Songrequest 0.63.0? Click **Update** in the app before your stream to keep your queue and settings. If you're using the RC8 preview, download the ZIP above. Preview builds use a separate profile.
 
 ## Before your first stream
 
-1. Unzip the download and run `PlayCrowd-RC8.exe`. Choose **Try a demo** to preview the queue and OBS overlay without signing in, playing audio or spending points.
+1. Unzip the download and run `PlayCrowd.exe`. Choose **Try a demo** to preview the queue and OBS overlay without signing in, playing audio or spending points.
 2. Follow the prompts to connect Spotify and Twitch. Playback control requires Spotify Premium. To take requests for channel points, create a reward on your channel.
-3. Copy the widget URL from the panel into an OBS Browser Source. Pick one of 25 styles in RC8 and check your stream audio separately.
+3. Copy the widget URL from the panel into an OBS Browser Source. Pick one of 25 styles and check your stream audio separately.
 
 ## How requests work
 
 | Viewer request | What PlayCrowd does |
 | --- | --- |
 | A title or link | Searches Spotify. Links from Spotify, YouTube, Yandex Music and VK are supported. |
-| A song missing from Spotify | Searches YouTube automatically in new RC8 profiles. You can require approval or turn YouTube off. |
+| A song missing from Spotify | Searches YouTube automatically in new profiles. You can require approval or turn YouTube off. |
 | A full playlist | Uses a separate reward and waits for you or a moderator to approve it. |
 | A missing or blocked song requested with points | Returns the points to the viewer. |
 
