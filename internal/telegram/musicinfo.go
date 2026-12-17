@@ -62,7 +62,7 @@ func MusicLookup(ctx context.Context, client *http.Client, base, kind, artist, t
 	if err != nil {
 		return MusicInfo{}, err
 	}
-	req.Header.Set("User-Agent", "songrequest/0.62.0 (https://github.com/GoLsik-web/songrequest)")
+	req.Header.Set("User-Agent", "songrequest/0.62.0 (https://github.com/GoLsik-web/PlayCrowd)")
 	resp, err := client.Do(req)
 	if err != nil {
 		return MusicInfo{}, fmt.Errorf("MusicBrainz unavailable")

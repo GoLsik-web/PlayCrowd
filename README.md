@@ -1,97 +1,49 @@
-# songrequest — song requests for Twitch
+![PlayCrowd](docs/playcrowd.svg)
 
-**Your viewers request songs right from the stream, and the music plays in your own Spotify.**
+**English** · [Русский](README.ru.md)
 
-A viewer redeems channel points or sends a donation and types a song name.
-The app finds the track, queues it and plays it in Spotify. When the queue
-runs out, your own music picks up exactly where it stopped. A clean "now
-playing" card shows up on your stream.
+# Song requests for Twitch
 
-[**⬇ Download the latest version**](../../releases/latest) · Windows 10/11 · free
+Viewers spend channel points or send a donation with a song title. PlayCrowd queues the track, shows who requested it in OBS and resumes your Spotify playlist when the queue clears.
 
-**[Русская версия](README.ru.md)**
+**[Download PlayCrowd RC8 for Windows](https://github.com/GoLsik-web/PlayCrowd/releases/download/0.64.0-rc.8/PlayCrowd-0.64.0-rc.8.zip)** · [Release notes](https://github.com/GoLsik-web/PlayCrowd/releases/tag/0.64.0-rc.8) · [Stable release](https://github.com/GoLsik-web/PlayCrowd/releases/latest)
 
----
+RC8 is a preview for Windows 10 and 11. It keeps its own settings and queue. The stable 0.63.0 download still uses the original name, `songrequest`.
 
-## Who it's for
+## Before your first stream
 
-Twitch streamers who play music through Spotify and want viewers to request
-songs. The app is free. Spotify playback control requires Premium.
+1. Unzip the download and run `PlayCrowd-RC8.exe`. Choose **Try a demo** to preview the queue and OBS overlay without signing in, playing audio or spending points.
+2. Follow the prompts to connect Spotify and Twitch. Playback control requires Spotify Premium. To take requests for channel points, create a reward on your channel.
+3. Copy the widget URL from the panel into an OBS Browser Source. Pick one of 25 styles in RC8 and check your stream audio separately.
 
-Select **Try a demo** at startup to preview the queue and OBS widget without signing in, playing audio or spending points. Select **Compact** to make room for more requests.
+## How requests work
+
+| Viewer request | What PlayCrowd does |
+| --- | --- |
+| A title or link | Searches Spotify. Links from Spotify, YouTube, Yandex Music and VK are supported. |
+| A song missing from Spotify | Searches YouTube automatically in new RC8 profiles. You can require approval or turn YouTube off. |
+| A full playlist | Uses a separate reward and waits for you or a moderator to approve it. |
+| A missing or blocked song requested with points | Returns the points to the viewer. |
+
+Moderators can check the queue, skip a track, pause playback and change the volume from chat. Donation requests work with DonationAlerts, DonatePay and DonateX.
+
+## If YouTube playback fails
+
+Run the silent playback test in **YouTube** settings. If you see `YT-06`, check the bypass key in PlayCrowd and run the test again. Some networks allow search while blocking audio.
+
+[Telegram support](https://t.me/songrequest_wrapped_bot?start=support) · [Report a bug](https://github.com/GoLsik-web/PlayCrowd/issues)
 
 Before going live, check the rights to the music and lyrics and your source’s terms. A personal subscription alone does not grant broadcast rights. See [Spotify policy](https://developer.spotify.com/policy) and [Twitch guidance](https://help.twitch.tv/s/article/dmca-and-copyright-faqs).
 
-## What you need
+<details>
+<summary>Build from source</summary>
 
-- Windows 10 or 11;
-- **Spotify Premium** (Spotify doesn't let apps control playback without it);
-- a Twitch channel (Affiliate or Partner for channel points requests);
-- OBS, if you want the on-screen card.
-
-## Getting started
-
-1. Download the archive from the [releases page](../../releases/latest) and unzip it.
-2. Run `songrequest.exe` — nothing to install.
-3. Pick **English** and connect Spotify and Twitch in two steps. For each
-   service, paste its Client ID and click Connect. Expand the help for screenshots.
-   Set up the reward after signing in to Twitch. Donations and OBS are optional.
-
-After that the app sits quietly in the system tray and updates with one click.
-
-## Features
-
-- **Requests for channel points or donations** (DonationAlerts, DonatePay,
-  DonateX). Viewers can type a song name or paste a Spotify, YouTube,
-  Yandex Music or VK link.
-- **Fair with points.** Track not found or not allowed by your rules — the
-  points go back to the viewer automatically.
-- **Your music is never lost.** After the requests, Spotify returns exactly to
-  where you were, down to the second.
-- **"Now playing" card for OBS.** 17 styles with colorways, your own images
-  and animations, drag it anywhere in the frame.
-- **Not on Spotify? It plays from YouTube.**
-- **Chat commands** for you and your mods: queue, skip, volume, pause, bans.
-  The bot always answers instead of staying silent.
-- **Whole-playlist requests** as a separate reward — played after you or a
-  mod approves them.
-- **English and Russian** interface.
-- **Built-in bypass** for countries where Spotify is blocked: paste your VPN
-  key and only Spotify traffic goes through it. Not needed anywhere else —
-  the wizard hides it for English users.
-
-## If something doesn't work
-
-Every error in the panel has a short code (like `SP-04`) and a hint on what to
-do next. The "Save log and history" button packs everything needed for
-troubleshooting into one archive; keys and passwords never go into it.
-
----
-
-## For developers
-
-Support is available [on Telegram](https://t.me/songrequest_wrapped_bot?start=support). No token or pairing is required.
-Custom widget styles and per-scene OBS styles are free, without license keys.
-
-```
-go run .                      # app window with the panel inside
-go run . -в-браузере          # no window, panel in your browser
-go run . -без-браузера        # open neither window nor browser
-go test ./...                 # tests
-.\build.ps1 -Version X.Y.Z    # builds dist\songrequest.exe and the zip
+```powershell
+go test ./...
+go run .
+.\build.ps1 -Version 0.64.0-dev -Flavor dev
 ```
 
-Written in Go. The panel is a regular web page embedded in the `.exe`
-together with its fonts, so it works offline. The panel lives at
-`http://127.0.0.1:8977`, the OBS card at `http://127.0.0.1:8977/widget`.
-Settings, database and logs are in `%APPDATA%\songrequest`.
+The default build stores settings in `%APPDATA%\songrequest`. RC8 uses `%APPDATA%\songrequest-pc8` and port `9003`.
 
-**Bypass** (`internal/tunnel`): takes a VPN key (`vless://`, `trojan://`,
-`ss://`, `vmess://`) or a subscription link, downloads `xray.exe`, tries the
-servers and keeps one that Spotify answers through. The Windows system proxy
-is never touched. The key is stored in Windows Credential Manager and never
-ends up in `config.json` or the logs.
-
-**Spotify rate limits** are the main constraint: the current track is read from
-the Spotify window title, the position is counted locally, a playing request
-is checked every 25 seconds, and any back-off Spotify announces is respected.
+</details>

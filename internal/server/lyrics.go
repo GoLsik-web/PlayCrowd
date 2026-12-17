@@ -157,7 +157,7 @@ func (s *Server) lyricsHTTPGet(ctx context.Context, target string) ([]byte, int,
 	if err != nil {
 		return nil, 0, err
 	}
-	req.Header.Set("User-Agent", "songrequest/"+s.version+" (https://github.com/GoLsik-web/songrequest)")
+	req.Header.Set("User-Agent", "songrequest/"+s.version+" (https://github.com/GoLsik-web/PlayCrowd)")
 	req.Header.Set("Accept", "application/json")
 
 	client := s.coverClient()

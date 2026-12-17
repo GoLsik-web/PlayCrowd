@@ -470,7 +470,7 @@ func client() *http.Client {
 }
 
 // DefaultRepo — откуда берутся обновления, если в настройках пусто или мусор.
-const DefaultRepo = "GoLsik-web/songrequest"
+const DefaultRepo = "GoLsik-web/PlayCrowd"
 
 // ourName — проверяет имя сборки PlayCrowd или songrequest в нижнем регистре.
 func ourName(low string) bool {

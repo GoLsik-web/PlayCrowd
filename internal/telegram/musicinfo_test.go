@@ -10,7 +10,7 @@ import (
 
 func TestMusicLookupMatchesConservatively(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.Contains(r.Header.Get("User-Agent"), "github.com/GoLsik-web/songrequest") {
+		if !strings.Contains(r.Header.Get("User-Agent"), "github.com/GoLsik-web/PlayCrowd") {
 			t.Error("missing contact")
 		}
 		if r.URL.Query().Get("fmt") != "json" {

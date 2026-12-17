@@ -229,7 +229,7 @@ func Defaults() Config {
 		RewardTitle:         "Заказ трека",
 		RewardCost:          1000,
 		CommandPrefix:       "!",
-		UpdateRepo:          "GoLsik-web/songrequest",
+		UpdateRepo:          "GoLsik-web/PlayCrowd",
 		AutoCreateReward:    true,
 		PlaylistRewardTitle: "Заказ плейлиста",
 		PlaylistMaxTracks:   5,
@@ -344,6 +344,9 @@ func Load(dir string) (*File, error) {
 	// рабочий вид сразу, а не когда виджет уже висит на стриме.
 	f.cfg.Widget.Normalize()
 	f.cfg.OrderSound.Normalize()
+	if strings.EqualFold(strings.TrimSpace(f.cfg.UpdateRepo), "GoLsik-web/songrequest") {
+		f.cfg.UpdateRepo = "GoLsik-web/PlayCrowd"
+	}
 	f.cfg.NormalizeMatching()
 	f.cfg.NormalizeLanguage()
 	return f, nil
