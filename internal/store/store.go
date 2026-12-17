@@ -108,6 +108,10 @@ var migrations = []string{
 	// чтением лога. Очередь переживает перезапуск, поэтому объяснение хранится
 	// вместе с ней.
 	`ALTER TABLE queue ADD COLUMN via TEXT NOT NULL DEFAULT '';`,
+	`CREATE TABLE pending_refunds (
+ redemption_id TEXT PRIMARY KEY, reward_id TEXT NOT NULL, requester TEXT NOT NULL
+ );`,
+	`ALTER TABLE pending_refunds ADD COLUMN fulfill INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // Open открывает базу в dir/songrequest.db и доводит схему до последней версии.

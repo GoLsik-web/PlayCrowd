@@ -17,6 +17,7 @@ var (
 	kernel32 = windows.NewLazySystemDLL("kernel32.dll")
 	dwmapi   = windows.NewLazySystemDLL("dwmapi.dll")
 
+	procMoveMemory         = kernel32.NewProc("RtlMoveMemory")
 	procCallWindowProc     = user32.NewProc("CallWindowProcW")
 	procSetWindowLongPtr   = user32.NewProc("SetWindowLongPtrW")
 	procSetWindowLong      = user32.NewProc("SetWindowLongW") // 32-битная Windows
@@ -239,7 +240,7 @@ func setClipboard(text string) error {
 		procGlobalFree.Call(h)
 		return fmt.Errorf("не смог заполнить буфер обмена")
 	}
-	copy(unsafe.Slice((*uint16)(unsafe.Pointer(p)), len(u16)), u16)
+	procMoveMemory.Call(p, uintptr(unsafe.Pointer(&u16[0])), size)
 	procGlobalUnlock.Call(h)
 
 	if r, _, err := procSetClipboardData.Call(cfUnicodeText, h); r == 0 {
@@ -370,11 +371,12 @@ func fitMaximized(hwnd, lp uintptr) bool {
 	if ok, _, _ := procGetMonitorInfo.Call(mon, uintptr(unsafe.Pointer(&mi))); ok == 0 {
 		return false
 	}
-	// lp — это адрес чужой памяти: её выделила Windows и держит на всё время
-	// сообщения. Проверка `go vet` на такое ругается всегда (то же самое она
-	// говорит про работу с буфером обмена выше) — иначе разговаривать с Windows
-	// нельзя вообще.
-	info := (*minMaxInfo)(unsafe.Pointer(lp))
+	// Сохраняем поля Windows, которые приложение не меняет.
+	if lp == 0 {
+		return false
+	}
+	var info minMaxInfo
+	procMoveMemory.Call(uintptr(unsafe.Pointer(&info)), lp, unsafe.Sizeof(info))
 	// Рамка для растягивания остаётся у окна и в развёрнутом виде, только
 	// невидимая. Если сделать всё окно ровно в рабочую часть экрана, эта рамка
 	// съедает по краям несколько пикселей — получались щели вокруг панели.
@@ -390,6 +392,7 @@ func fitMaximized(hwnd, lp uintptr) bool {
 		Y: mi.RcWork.Bottom - mi.RcWork.Top + edge.Bottom - edge.Top,
 	}
 	info.MinTrackSize = point{X: minTrackW.Load(), Y: minTrackH.Load()}
+	procMoveMemory.Call(lp, uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info))
 	return true
 }
 

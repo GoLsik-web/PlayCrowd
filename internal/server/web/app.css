@@ -217,7 +217,7 @@ button { font-family: Manrope, system-ui, sans-serif; color: inherit; }
 .tail-btn {
   display: inline-flex; align-items: center; gap: 6px;
   background: none; border: none; cursor: pointer;
-  color: var(--dimmer); text-decoration: none;
+  color: var(--dim); text-decoration: none;
   font-size: 12px; padding: var(--s2); border-radius: 2px;
   transition: color var(--fast) var(--ease), background var(--fast) var(--ease);
 }
@@ -226,7 +226,7 @@ button { font-family: Manrope, system-ui, sans-serif; color: inherit; }
 .tail-btn.active { color: var(--lime); }
 /* Ссылка на бота — та же кнопка, только тише остальных: видно, но не зовёт. */
 a.tail-btn { text-decoration: none; }
-.tail-btn.tg { opacity: .7; }
+.tail-btn[aria-pressed="true"] { color: var(--lime); }
 .tail-btn.tg:hover { opacity: 1; color: #6fc3ff; }
 .tail-btn svg { width: 14px; height: 14px; }
 
@@ -1911,6 +1911,12 @@ body.menu-open { overflow: hidden; }
 .wxe-fam-stage .card[data-family="ticker"],
 .wxe-fam-stage .card[data-family="ticker"].show { left: 0; width: 278%; max-width: none; transform: translate(0, -50%); }
 .wxe-fam-stage .card[data-family="card"] { zoom: .26; }
+.wxe-fam-stage .card[data-skin="on"] { zoom: .34; }
+.wxe-fam-stage .card[data-family="wmp_classic"],
+.wxe-fam-stage .card[data-family="mc_hud"],
+.wxe-fam-stage .card[data-family="astrolabe"],
+.wxe-fam-stage .card[data-family="crt_holiday"] { zoom: .30; }
+.wxe-fam-stage .card[data-family="glitch_ny"] { zoom: .31; }
 .wxe-fam-name {
   display: flex; align-items: center; gap: 6px;
   font-size: 12px; font-weight: 600; color: var(--dim);
@@ -2355,3 +2361,86 @@ body.menu-open { overflow: hidden; }
 #telegram-settings .hint a { color: var(--lime); }
 #telegram-settings ol { padding-left: 20px; }
 #telegram-settings input[type="text"], #telegram-settings input[type="password"] { max-width: 540px; }
+
+/* Компактный пульт сохраняет все действия и сообщения о сбоях. */
+.compact .stage:has(.stage-row) { padding-block: 14px; }
+.compact .stage-row { gap: 14px; }
+.compact .stage .art { width: 68px; height: 68px; }
+.compact .stage .headline { font-size: 22px; margin-bottom: 3px; }
+.compact .stage .subhead { font-size: 15px; margin-bottom: 4px; }
+.compact .stage .eyebrow { margin-bottom: 8px; }
+.compact .stage :is(.meter, .player, .acts, .stage-alarm) { margin-top: 10px; }
+.compact .stage .player, .compact .stage .acts:has([data-do="skip"]) {
+  display: inline-flex; vertical-align: middle; margin-right: 12px;
+}
+.compact .stage .stage-alarm { padding: 8px 12px; }
+.stream-demo {
+  width: min(660px, 94vw); max-height: 92vh; overflow: auto; margin: auto;
+  padding: 24px; background: var(--raise); color: var(--text); border: 1px solid var(--line-2);
+  border-radius: 12px; box-shadow: 0 24px 96px #0009;
+}
+.stream-demo::backdrop { background: #020306d9; }
+.stream-demo h2 { font-size: 24px; line-height: 1.3; }
+.stream-demo p { color: var(--dim); margin: 8px 0 12px; }
+.stream-demo iframe {
+  display: block; width: 100%; height: 162px; border: 1px solid var(--line-2);
+  background: radial-gradient(ellipse at 70% 20%, #263425, #080a0b 82%); border-radius: 6px;
+}
+.demo-items { margin-top: 14px; font-size: 14px; }
+.stream-demo .demo-message { color: var(--lime); min-height: 20px; }
+.demo-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.demo-buttons .act { padding-inline: 12px; }
+.stream-demo button:focus-visible, .tail-btn:focus-visible { outline: 2px solid var(--lime); outline-offset: 2px; }
+
+.stream-check h3 { margin: 16px 0 6px; font-size: 15px; }
+.stream-check :is(.check-list,.check-pending) > div {
+  display:flex; justify-content:space-between; gap:16px; padding:6px 0;
+  border-bottom:1px solid var(--line-2); overflow-wrap:anywhere; font-size:14px;
+}
+.stream-check b { text-align:right; }
+.stream-check .check-ok { color:var(--lime); }
+.stream-check .check-pending { margin:0 0 20px; color:var(--dim); }
+#preflight-open { white-space:nowrap; }
+
+/* Stream monitor */
+.settings-guide {display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:14px}
+.settings-guide .hint {margin:0}
+body.compact {--edge:16px;--lime:#65efd2;--raise:#14202a;--line:#253442;background:#090f16}
+.compact .status-bar {background:#101a24;border-bottom:1px solid #26424b;flex-wrap:wrap}
+.compact .bar-tail {padding:0 6px;gap:2px;flex-wrap:wrap}
+.compact .tail-btn {padding:7px 6px;font-size:12px}
+.compact #compact-toggle {background:#21453f;color:#90ffe4;border-radius:8px;font-weight:700}
+.compact :is(.ver,.side,#telegram-toggle) {display:none}
+.compact main {max-width:760px;margin:auto;padding:12px}
+.compact .stage {background:linear-gradient(120deg,#16332f,#121e2c 80%);padding:16px;border:1px solid #28504c;border-radius:16px;min-height:0}
+.compact .stage .big {font-size:23px;margin:5px 0}
+.compact .stage .lead {font-size:13px;margin:4px 0 10px}
+.compact .stage .head {margin:0 0 12px}
+.compact .stage .step-acts {margin-bottom:10px!important;flex-wrap:wrap}
+.compact .stage summary {font-size:12px;color:#b3cbc9;cursor:pointer}
+.compact .stage .art {border-radius:12px;box-shadow:0 6px 16px #0005}
+.compact .lower {display:block;border:0}
+.compact .orders {margin-top:10px;border:1px solid var(--line);border-radius:16px;padding:14px;background:#111b26}
+.compact .orders .void {padding:12px 0}
+.compact .orders .kicker {margin-bottom:8px}
+.compact .stage :is(.player,.acts,.stage-row),.compact .tabs {flex-wrap:wrap}
+.compact :is(.grid,.steps) {grid-template-columns:1fr}
+.compact .tab {padding:8px;font-size:13px}
+.compact .meter .bar i {background:var(--lime)}
+.compact .stage .art {flex-shrink:0}
+@media(max-width:700px){.compact .tail-btn svg {display:none}.compact .bar-tail {flex:1;justify-content:flex-end}}
+.compact .bar-gap {flex:0}
+.compact .bar-tail {flex:1;justify-content:flex-end}
+@media(max-width:700px){
+ .compact .menu-rail {padding:6px;gap:4px;flex-wrap:wrap}
+ .compact :is(.menu-item,.menu-back) {font-size:12px;padding:8px 6px}
+ .compact .menu-nav {flex-wrap:wrap}
+ .compact .menu-rail svg {display:none}
+ .compact .panel {padding:12px}
+ .compact .settings-guide {margin-bottom:6px}
+}
+.compact .menu-item {width:auto}
+.compact .menu-nav {flex:1}
+.compact .menu-rail {gap:4px}
+.compact .settings-guide {align-items:center}
+.compact .menu-body {min-height:0}

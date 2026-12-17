@@ -23,7 +23,7 @@ import wave
 from PIL import Image
 
 FPS = 50
-DISC = (486, 310, 112)  # центр и радиус пластинки в кадре 1000×700 (u = 1)
+DISC = (500, 310, 117)  # центр и радиус пластинки в кадре 1000×700 (u = 1)
 
 src, root = sys.argv[1], sys.argv[2]
 frames, pcm = [], b""

@@ -37,7 +37,7 @@ func TestFinalVolume(t *testing.T) {
 func TestSetOptionsRemembersVolume(t *testing.T) {
 	p := &Player{}
 	p.SetBase(60)
-	p.SetOptions("", "", 50)
+	p.SetOptions("", 50)
 
 	p.mu.Lock()
 	defer p.mu.Unlock()

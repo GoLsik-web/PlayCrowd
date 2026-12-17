@@ -66,13 +66,16 @@ type Secrets interface {
 
 // Server — HTTP-сервер панели.
 type Server struct {
-	telegram telegramState
-	state    *app.State
-	cfg      *config.File
-	log      *logx.Logger
-	spotify  *spotify.Client
-	twitch   *twitch.Client
-	db       *store.DB
+	admitMu       sync.Mutex
+	refundMu      sync.Mutex
+	activeActions sync.Map // redemption ID -> операция, уже отправляемая в Twitch
+	telegram      telegramState
+	state         *app.State
+	cfg           *config.File
+	log           *logx.Logger
+	spotify       *spotify.Client
+	twitch        *twitch.Client
+	db            *store.DB
 	// tunnel — обход блокировок внутри приложения. Пусто в сборках, где его
 	// нет: тогда остаётся ручное поле «Прокси для Spotify».
 	tunnel  *tunnel.Tunnel
@@ -106,6 +109,15 @@ type Server struct {
 
 	// covers — обложки, скачанные для виджета. См. cover.go.
 	covers covers
+	// lyrics — кэш текстов песен (.LRC) для субтитров виджета. См. lyrics.go.
+	lyrics     lyricsCache
+	lyricsBase string
+
+	ownCoverMu    sync.Mutex
+	ownCoverTrack spotifyapp.Track
+	ownCoverURL   string
+	ownCoverGen   atomic.Int64
+	ownWake       chan struct{}
 
 	// introShown — показывали ли уже заставку в этом запуске. См. handleSetup:
 	// заставка полагается на запуск приложения, а не на загрузку страницы.
@@ -252,7 +264,9 @@ type Server struct {
 
 	// ownNow — то, что стример слушает сам между заказами. Показывается в
 	// виджете, когда очередь пуста.
-	ownNow *app.NowPlaying
+	ownNow      *app.NowPlaying
+	ownSampleAt time.Time
+	ownSentAt   time.Time
 
 	// playlists — заказанные плейлисты, которые ждут решения стримера или
 	// модератора. См. internal/server/playlists.go: сам собой плейлист в
@@ -325,18 +339,12 @@ func New(d Deps) (*Server, error) {
 
 	mux := http.NewServeMux()
 	mux.Handle("GET /favicon.ico", http.RedirectHandler("/static/favicon.svg", http.StatusTemporaryRedirect))
-	mux.HandleFunc("GET /api/telegram", s.handleTelegramGet)
-	mux.HandleFunc("POST /api/telegram", s.handleTelegramSet)
-	mux.HandleFunc("POST /api/telegram/test", s.handleTelegramTest)
-	mux.HandleFunc("POST /api/telegram/pair", s.handleTelegramPairStart)
-	mux.HandleFunc("POST /api/telegram/pair/status", s.handleTelegramPairStatus)
-	mux.HandleFunc("POST /api/telegram/pair/confirm", s.handleTelegramPairConfirm)
-	mux.HandleFunc("POST /api/telegram/pair/revoke", s.handleTelegramPairRevoke)
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(sub)))
 	mux.HandleFunc("GET /{$}", s.page(sub, "index.html"))
 	mux.HandleFunc("GET /widget", s.page(sub, "widget.html"))
 	mux.HandleFunc("GET /api/obs/scenes", s.handleOBSScenes)
 	mux.HandleFunc("GET /cover", s.handleCover)
+	mux.HandleFunc("GET /lyrics", s.handleLyrics)
 	mux.HandleFunc("GET /media/{name}", s.handleMedia)
 	mux.HandleFunc("GET /api/widget/media", s.handleMediaList)
 	mux.HandleFunc("POST /api/widget/media", s.handleMediaUpload)
@@ -397,6 +405,7 @@ func New(d Deps) (*Server, error) {
 	mux.HandleFunc("POST /api/update/install", s.handleUpdateInstall)
 
 	mux.HandleFunc("POST /api/queue/clear", s.handleQueueClear)
+	mux.HandleFunc("GET /api/queue/pending", s.handlePendingActions)
 
 	// Плейлисты, ждущие решения. См. internal/server/playlists.go.
 	mux.HandleFunc("POST /api/playlists/{id}/approve", s.handlePlaylistApprove)
@@ -404,6 +413,7 @@ func New(d Deps) (*Server, error) {
 	// Заказы с YouTube, ждущие решения. См. ytask.go.
 	mux.HandleFunc("POST /api/youtube-asks/{id}/play", s.handleYouTubeAsk(true))
 	mux.HandleFunc("POST /api/youtube-asks/{id}/reject", s.handleYouTubeAsk(false))
+	mux.HandleFunc("POST /api/youtube/check", s.handleYouTubeCheck)
 	mux.HandleFunc("POST /api/youtube/test-sound", s.handleYouTubeTestSound)
 	mux.HandleFunc("POST /api/queue/pause", s.handlePause)
 	mux.HandleFunc("POST /api/bans", s.handleBan)
@@ -455,9 +465,8 @@ func (s *Server) Serve(ctx context.Context) error {
 	s.ctx = ctx
 	s.mu.Unlock()
 	var background sync.WaitGroup
-	background.Add(2)
+	background.Add(1)
 	go func() { defer background.Done(); s.watchWidgetScenes(ctx) }()
-	go func() { defer background.Done(); s.watchTelegram(ctx) }()
 
 	go func() {
 		<-ctx.Done()
@@ -620,7 +629,7 @@ func (s *Server) handleSetConfig(w http.ResponseWriter, r *http.Request) {
 		!r.URL.Query().Has("proxy") {
 		incoming.SpotifyProxy = current.SpotifyProxy
 	}
-	incoming.Telegram = current.Telegram // Managed only through the validated Telegram endpoint.
+	incoming.Telegram = current.Telegram // Preserve legacy settings without activating the bot.
 	incoming.Widget.Normalize()
 	incoming.OrderSound.Normalize()
 	incoming.NormalizeLanguage()

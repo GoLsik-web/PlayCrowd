@@ -16,7 +16,11 @@ playing" card shows up on your stream.
 ## Who it's for
 
 Twitch streamers who play music through Spotify and want viewers to request
-songs — no bots, no websites, no subscriptions.
+songs. The app is free. Spotify playback control requires Premium.
+
+Select **Try a demo** at startup to preview the queue and OBS widget without signing in, playing audio or spending points. Select **Compact** to make room for more requests.
+
+Before going live, check the rights to the music and lyrics and your source’s terms. A personal subscription alone does not grant broadcast rights. See [Spotify policy](https://developer.spotify.com/policy) and [Twitch guidance](https://help.twitch.tv/s/article/dmca-and-copyright-faqs).
 
 ## What you need
 
@@ -29,9 +33,9 @@ songs — no bots, no websites, no subscriptions.
 
 1. Download the archive from the [releases page](../../releases/latest) and unzip it.
 2. Run `songrequest.exe` — nothing to install.
-3. Pick **English** on the first screen. A setup wizard walks you through
-   everything step by step: Spotify, Twitch, the channel points reward,
-   donations and the OBS card.
+3. Pick **English** and connect Spotify and Twitch in two steps. For each
+   service, paste its Client ID and click Connect. Expand the help for screenshots.
+   Set up the reward after signing in to Twitch. Donations and OBS are optional.
 
 After that the app sits quietly in the system tray and updates with one click.
 
@@ -66,11 +70,7 @@ troubleshooting into one archive; keys and passwords never go into it.
 
 ## For developers
 
-The free Telegram companion is built in: **Settings → Other → Telegram companion**.
-Create a bot with @BotFather, save its token and enable the integration. Send `/id` to your bot,
-enter that owner ID in the app, save again and send `/start`. No Python installation is needed.
-It provides stream recaps, awards, chat statistics, shareable cards, history and music controls.
-Keep the desktop app running; do not run the same bot in another program at the same time.
+Support is available [on Telegram](https://t.me/songrequest_wrapped_bot?start=support). No token or pairing is required.
 Custom widget styles and per-scene OBS styles are free, without license keys.
 
 ```

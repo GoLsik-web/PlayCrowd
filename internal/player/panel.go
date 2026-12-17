@@ -100,13 +100,15 @@ func (p *Player) peek(ctx context.Context, item queue.Item) (*spotify.PlayerStat
 			// Узнала — счёт промахов с нуля: «три подряд», а не «три за трек».
 			p.mu.Lock()
 			p.panelMiss = 0
+			repeated := p.panelSample && p.panelPosition == t.PositionMs
+			p.panelPosition, p.panelSample = t.PositionMs, true
 			p.mu.Unlock()
 			// Положение в треке — по своим часам, а не из панели: 11.10
 			// выяснилось, что Spotify из Microsoft Store обновляет его в
 			// панели редко, и оно часами стоит на месте. По такому числу
 			// остаток трека не кончался бы никогда.
 			progress := t.PositionMs
-			if now := p.Now(); now != nil {
+			if now := p.Now(); now != nil && repeated {
 				progress = int(now.Elapsed().Milliseconds())
 			}
 			st := &spotify.PlayerState{ProgressMs: progress, IsPlaying: t.Playing}
@@ -143,7 +145,7 @@ const panelMaxMiss = 3
 // panelStep — шаг проверки заказа, пока его видно в панели Windows. Проверка
 // бесплатная, поэтому короткий: стример переключил трек в Spotify руками —
 // приложение узнаёт за секунды, а не через минуту, как было при опросе по сети.
-const panelStep = 2 * time.Second
+const panelStep = 750 * time.Millisecond
 
 // panelTrusted — можно ли верить панели насчёт играющего заказа.
 func (p *Player) panelTrusted() bool {
@@ -156,6 +158,7 @@ func (p *Player) panelTrusted() bool {
 func (p *Player) resetPanel() {
 	p.mu.Lock()
 	p.panelMiss = 0
+	p.panelSample = false
 	p.mu.Unlock()
 }
 

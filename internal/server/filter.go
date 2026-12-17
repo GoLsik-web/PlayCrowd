@@ -52,21 +52,44 @@ func (s *Server) check(requester string, item queue.Item, cfg config.Config) *Re
 		return &Rejection{Reason: i18n.T("тебе закрыт заказ музыки")}
 	}
 
-	if cfg.MaxPerUser > 0 {
-		// По тому же ключу, что и бан: отображаемое имя зритель меняет в
-		// Twitch мгновенно и без ограничений, то есть лимит по нему
-		// обходится за десять секунд.
-		n, err := s.queue.CountBy(who)
-		if err != nil {
-			s.log.Warn("не посчитал заказы зрителя", "ошибка", err)
-		} else if n >= cfg.MaxPerUser {
-			return &Rejection{Reason: i18n.F(
-				"у тебя уже %d %s в очереди — дождись, пока отыграют",
-				n, i18n.Plural(n, [3]string{"заказ", "заказа", "заказов"}, [2]string{"request", "requests"}))}
+	// Лимит считаем по видимой очереди, включая ожидание и запуск.
+	list, err := s.queue.List()
+	if err != nil {
+		s.log.Warn("не проверил очередь", "ошибка", err)
+		return &Rejection{Reason: i18n.T("Не удалось проверить лимит заказов. Попробуй ещё раз.")}
+	}
+	if s.player != nil {
+		waiting, launching := s.player.WaitingItem(), s.player.LaunchingItem()
+		for _, extra := range []*queue.Item{waiting, launching} {
+			if extra == nil {
+				continue
+			}
+			found := false
+			for _, queued := range list {
+				if queued.ID == extra.ID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				list = append(list, *extra)
+			}
 		}
 	}
-
-	if s.alreadyQueued(item) {
+	n := 0
+	for _, q := range list {
+		login := q.RequesterLogin
+		if login == "" {
+			login = q.Requester
+		}
+		if strings.EqualFold(who, login) {
+			n++
+		}
+	}
+	if cfg.MaxPerUser > 0 && n >= cfg.MaxPerUser {
+		return &Rejection{Reason: i18n.F("у тебя уже %d %s в очереди — дождись, пока отыграют", n, i18n.Plural(n, [3]string{"заказ", "заказа", "заказов"}, [2]string{"request", "requests"}))}
+	}
+	if s.alreadyQueued(item, list) {
 		return &Rejection{Reason: i18n.T("этот трек уже в очереди — закажи что-нибудь другое")}
 	}
 
@@ -240,24 +263,18 @@ func humanDuration(d time.Duration) string {
 // 12.10: один и тот же трек можно было заказать два раза подряд, и он
 // звучал дважды. Сравниваем по адресу трека, а не по названию: два разных
 // исполнения одной песни — это два разных заказа.
-func (s *Server) alreadyQueued(item queue.Item) bool {
+func (s *Server) alreadyQueued(item queue.Item, list []queue.Item) bool {
 	if item.URI == "" {
 		return false
 	}
-	if list, err := s.queue.List(); err == nil {
-		for _, q := range list {
-			if q.URI == item.URI {
-				return true
-			}
+	for _, q := range list {
+		if q.URI == item.URI {
+			return true
 		}
 	}
 	if s.player != nil {
-		if w := s.player.WaitingItem(); w != nil && w.URI == item.URI {
-			return true
-		}
-		if now := s.player.Now(); now != nil && now.Item.URI == item.URI {
-			return true
-		}
+		now := s.player.Now()
+		return now != nil && now.Item.URI == item.URI
 	}
 	return false
 }

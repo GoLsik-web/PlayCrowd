@@ -76,18 +76,22 @@ func (s *Server) handleQueueClear(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	refund := r.URL.Query().Get("refund") == "1"
-	if err := s.clearQueue(ctx, refund, panelActor); err != nil {
+	result, err := s.clearQueue(ctx, refund, panelActor)
+	if err != nil {
 		s.fail(w, errs.Wrap(errs.Code(""), "Не получилось очистить очередь.", err))
 		return
 	}
-	writeJSON(w, map[string]bool{"ok": true})
+	writeJSON(w, result)
 }
 
 // handlePause останавливает и возобновляет приём заказов. Награда на канале
 // тоже приостанавливается: пусть зрители не тратят баллы впустую.
 func (s *Server) handlePause(w http.ResponseWriter, r *http.Request) {
 	on := r.URL.Query().Get("on") == "1"
-	s.setOrdersPaused(r.Context(), on)
+	if err := s.setOrdersPaused(r.Context(), on); err != nil {
+		s.fail(w, err)
+		return
+	}
 
 	if on {
 		s.state.Notify("info", i18n.T("Приём заказов остановлен"))
@@ -248,7 +252,8 @@ func (s *Server) handlePlaylistReject(w http.ResponseWriter, r *http.Request) {
 // Одно место для панели и для «!стоп»/«!старт». 12.10: команда из чата
 // останавливала только приём, а награда на канале оставалась открытой —
 // зрители тратили баллы и получали «заказ не принят».
-func (s *Server) setOrdersPaused(ctx context.Context, on bool) {
+func (s *Server) setOrdersPaused(ctx context.Context, on bool) error {
+	var failure error
 	s.player.SetPaused(on)
 
 	s.mu.Lock()
@@ -263,7 +268,31 @@ func (s *Server) setOrdersPaused(ctx context.Context, on bool) {
 			continue
 		}
 		if err := s.twitch.SetRewardPaused(ctx, rewardID, on); err != nil {
-			s.log.Warn("не приостановил награду", "ошибка", err, "награда", rewardID)
+			s.log.Warn("не изменил состояние награды", "ошибка", err, "награда", rewardID)
+			failure = errs.Wrap(errs.TwitchReward, "Режим изменён локально. Проверь доступность награды на Twitch.", err)
 		}
 	}
+	if failure != nil {
+		s.state.NotifyError(failure)
+	}
+	return failure
+}
+
+// Показываем только необходимые для сверки данные. Идентификаторы Twitch не уходят в панель.
+func (s *Server) handlePendingActions(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	rows, err := s.queue.PendingRefunds()
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	type action struct {
+		User    string `json:"user"`
+		Fulfill bool   `json:"fulfill"`
+	}
+	list := make([]action, 0, len(rows))
+	for _, row := range rows {
+		list = append(list, action{row.Requester, row.Fulfill})
+	}
+	writeJSON(w, list)
 }

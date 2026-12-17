@@ -75,6 +75,11 @@ func TestIconSpriteHasEveryIconThePanelUses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	queueScript, err := fs.ReadFile(web, "queue-panel.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script = append(script, queueScript...)
 	page, _ := fs.ReadFile(web, "index.html")
 
 	// Иконка, которой нет в спрайте, не покажется никак — ни ошибки, ни следа.

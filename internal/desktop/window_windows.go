@@ -45,6 +45,8 @@ type Window struct {
 	// splashing — идёт заставка, окно ещё не встало на место; pageReady
 	// закрывается, когда страница загрузилась (srPageReady).
 	splashing atomic.Bool
+	compact   atomic.Bool
+	normal    Geometry
 	pageReady chan struct{}
 	readyOnce sync.Once
 	closed    chan struct{}
@@ -158,6 +160,63 @@ func Open(opts Options) (*Window, error) {
 	// может. Поэтому все четыре действия она просит у приложения, а приложение уже
 	// разговаривает с Windows. В браузере этих имён нет, и полоса там не
 	// показывается — панель проверяет их наличие сама.
+	wv.Bind("srPin", func(pin bool) {
+		wv.Dispatch(func() {
+			z := ^uintptr(1)
+			if pin {
+				z = ^uintptr(0)
+			}
+			procSetWindowPos.Call(w.hwnd, z, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+		})
+	})
+	wv.Bind("srCompact", func(active bool, mode string) bool {
+		if w.splashing.Load() {
+			return false
+		}
+		wv.Dispatch(func() {
+			if !active && !w.compact.Load() {
+				return
+			}
+			if active {
+				if !w.compact.Load() {
+					g, ok := w.geometry()
+					if !ok {
+						return
+					}
+					w.normal = g
+					w.compact.Store(true)
+				}
+				if isMaximized(w.hwnd) {
+					procShowWindow.Call(w.hwnd, swRestore)
+				}
+				width, height := 640, 490
+				switch mode {
+				case "vertical":
+					width, height = 460, 720
+				case "bar":
+					width, height = 760, 290
+				}
+				minTrackW.Store(420)
+				minTrackH.Store(240)
+				wv.SetSize(420, 240, webview.HintMin)
+				procSetWindowPos.Call(w.hwnd, 0, 0, 0, uintptr(width), uintptr(height), swpNoMove|swpNoZOrder|swpNoActivate)
+			} else {
+				if isMaximized(w.hwnd) {
+					procShowWindow.Call(w.hwnd, swRestore)
+				}
+				g := w.normal
+				minTrackW.Store(minWidth)
+				minTrackH.Store(minHeight)
+				wv.SetSize(minWidth, minHeight, webview.HintMin)
+				procSetWindowPos.Call(w.hwnd, 0, uintptr(int32(g.X)), uintptr(int32(g.Y)), uintptr(g.Width), uintptr(g.Height), swpNoZOrder|swpNoActivate)
+				if g.Maximized {
+					procShowWindow.Call(w.hwnd, swShowMaximized)
+				}
+				w.compact.Store(false)
+			}
+		})
+		return true
+	})
 	wv.Bind("srWindowDrag", func() { dragWindow(w.hwnd) })
 	wv.Bind("srWindowMinimize", func() { procShowWindow.Call(w.hwnd, swShowMinimized) })
 	wv.Bind("srWindowMaxToggle", func() bool {
@@ -291,7 +350,7 @@ func (w *Window) tellMaximized() {
 func (w *Window) remember() {
 	// Размер заставки — не размер окна: запомнить его значило бы открыть
 	// программу в следующий раз открыткой.
-	if w.opts.OnGeometry == nil || w.splashing.Load() {
+	if w.compact.Load() || w.opts.OnGeometry == nil || w.splashing.Load() {
 		return
 	}
 	if g, ok := w.geometry(); ok {

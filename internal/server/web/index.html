@@ -3,12 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Заказ музыки</title>
+<title>PlayCrowd</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/fonts/fonts.css">
 <link rel="stylesheet" href="/static/widget.css">
 <link rel="stylesheet" href="/static/app.css">
 <link rel="stylesheet" href="/static/setup.css">
+<link rel="stylesheet" href="/static/playcrowd.css">
 </head>
 <body>
 
@@ -22,7 +23,7 @@
 <header class="titlebar" id="titlebar">
   <div class="tb-grip">
     <span class="live"></span>
-    <span class="name">Заказ музыки</span>
+    <span class="name">PlayCrowd</span>
     <span class="now" id="titlebar-now"></span>
   </div>
   <button class="win-btn win-min" title="Свернуть" aria-label="Свернуть">
@@ -57,6 +58,7 @@
     </div>
   </div>
 
+  <button id="preflight-open" class="tail-btn" aria-haspopup="dialog">Перед эфиром</button>
   <div class="bar-gap"></div>
 
   <div class="bar-tail">
@@ -64,12 +66,7 @@
          после того, как человек нажал «Проверить обновления» и новая версия
          правда нашлась. См. renderUpdate в app.js. -->
     <button class="tail-btn go" id="update-now" hidden></button>
-    <!-- Бот-компаньон: видно мельком, но всегда (просьба владельца 25.10). -->
-    <button class="tail-btn tg" id="telegram-toggle"
-       title="Итоги эфира и пульт в Telegram">
-      <svg aria-hidden="true"><use href="#i-send"></use></svg>
-      бот
-    </button>
+    <a class="tail-btn tg" id="telegram-toggle" href="https://t.me/songrequest_wrapped_bot?start=support" target="_blank" rel="noopener">Поддержка</a>
     <button class="tail-btn" id="widget-toggle" aria-expanded="false">
       <svg aria-hidden="true"><use href="#i-monitor"></use></svg>
       виджет
@@ -82,6 +79,7 @@
       <svg aria-hidden="true"><use href="#i-settings"></use></svg>
       настройки
     </button>
+    <button class="tail-btn" id="compact-toggle" aria-pressed="false">Компактно</button>
     <span class="ver" id="version"></span>
   </div>
 </header>
@@ -89,7 +87,7 @@
 <!-- Код для входа в Twitch: пока он не введён, это самое важное на экране. -->
 <div id="banner" hidden></div>
 
-<main>
+<main id="pc-live">
   <section class="stage" id="stage"></section>
 
   <!-- Плейлисты, ждущие решения. Стоят выше очереди нарочно: это то, что
@@ -126,20 +124,8 @@
   </div>
 </main>
 
-<!-- Меню разделов.
-
-     Раньше «настройки», «виджет» и «хроника» были тремя длинными кусками,
-     дописанными снизу к главному экрану: нажатие на кнопку просто прокручивало
-     страницу вниз. Найти в этой простыне нужное было нечем, а возвращаться
-     наверх приходилось прокруткой же.
-
-     Теперь это отдельное меню поверх страницы: слева разделы, справа один
-     раздел за раз. Сами разделы не переписаны — они переехали внутрь как есть,
-     со всеми своими id, поэтому весь остальной код о переезде не знает. -->
-<div class="menu" id="menu" hidden>
-  <div class="menu-scrim" data-menu-close></div>
-  <div class="menu-sheet" role="dialog" aria-modal="true" aria-label="Меню">
-
+<main class="menu" id="menu" hidden>
+  <div class="menu-sheet">
     <aside class="menu-rail thin-scroll">
       <button class="menu-back" id="menu-back">
         <svg aria-hidden="true"><use href="#i-arrow-left"></use></svg>
@@ -177,15 +163,16 @@
     <button class="tab on" data-tab="conn">Подключения</button>
     <button class="tab" data-tab="orders">Заказы</button>
     <button class="tab" data-tab="fallback">Если трека нет</button>
-    <button class="tab" data-tab="misc">Прочее</button>
+    <button class="tab" data-tab="misc">Приложение</button>
   </div>
 
+  <div class="settings-guide"><button class="act small" id="account-guide">Подключить аккаунты</button><span class="hint" id="tab-guide"></span></div>
   <div class="grid tab-pane" id="tab-conn">
 
     <div class="col">
       <div class="kicker">Spotify</div>
       <label class="field">
-        <span>Client ID — из инструкции, шаг 3</span>
+        <span>Spotify Client ID</span>
         <input type="text" id="client-id" spellcheck="false" autocomplete="off"
                placeholder="набор букв и цифр">
       </label>
@@ -227,7 +214,7 @@
         если не ответил ни один — поднимет обход по списку серверов,
         запомненному в прошлый раз.
         <br><br>
-        Через обход пойдут <b>только запросы этого приложения к Spotify</b>.
+        Через обход пойдут <b>только запросы этого приложения к Spotify и YouTube</b>.
         Twitch, чат, донаты, игра и загрузка стрима останутся на прямом
         канале — в отличие от VPN, который уводит туда же весь компьютер.
         <br><br>
@@ -280,7 +267,7 @@
     <div class="col">
       <div class="kicker">Twitch</div>
       <label class="field">
-        <span>Client ID — из инструкции по Twitch, шаг 3</span>
+        <span>Twitch Client ID</span>
         <input type="text" id="twitch-id" spellcheck="false" autocomplete="off"
                placeholder="набор букв и цифр">
       </label>
@@ -568,19 +555,6 @@
   <div class="grid tab-pane" id="tab-misc" hidden>
 
     <div class="col">
-      <div class="kicker">Первая настройка</div>
-      <div class="hint">
-        Пошаговый мастер: обход блокировок, Spotify, Twitch, награда, виджет для
-        OBS. Тот самый, что открывается при первом запуске. Что-то сломалось или
-        настраиваешь заново на другом компьютере — пройди его ещё раз, ничего не
-        потеряется.
-      </div>
-      <div class="acts">
-        <button class="act small key" id="setup-again">Пройти настройку заново</button>
-      </div>
-    </div>
-
-    <div class="col">
       <div class="kicker">Заставка</div>
       <label class="check">
         <input type="checkbox" id="intro-sound">
@@ -629,34 +603,9 @@
       </div>
     </div>
 
-    <div class="col wide" id="telegram-settings">
-      <div class="kicker">Telegram-компаньон</div>
-      <div class="hint">Общий @songrequest_streamer_bot присылает твои отчёты и управляет твоим приложением. Токен не нужен: подключи Telegram и подтверди аккаунт здесь. @songrequest_wrapped_bot — отдельная поддержка.</div>
-      <label class="field"><span>Способ подключения</span><select id="tg-mode"><option value="shared">Общий бот — без токена</option><option value="personal">Свой отдельный бот</option></select></label>
-      <div id="tg-shared">
-        <div class="acts"><button class="act small key" id="tg-pair">Подключить Telegram</button><a class="act small" id="tg-pair-link" hidden target="_blank" rel="noopener">Открыть общего бота</a><button class="act small" id="tg-pair-confirm" hidden>Подтвердить этот аккаунт</button><button class="act small risky" id="tg-pair-revoke" hidden>Отвязать приложение</button></div>
-        <div class="hint" id="tg-pair-status" role="status" aria-live="polite"></div>
-        <details><summary>Адрес подключения</summary><label class="field"><span>Адрес обработчика автора</span><input id="tg-relay-url" type="url" autocomplete="off" spellcheck="false"></label><div class="hint">Общий бот доступен, пока компьютер автора включён и подключён к интернету.</div></details>
-      </div>
-      <div id="tg-personal" hidden>
-      <div class="hint">Итоги эфира, номинации, карточка и пульт музыки прямо в приложении. Отдельная программа и Python не нужны.</div>
-      <ol class="hint">
-        <li>Создай своего бота через <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a> и вставь токен ниже.</li>
-        <li>Включи компаньона и сохрани настройки. Открой своего бота и отправь /id: он покажет твой Telegram ID.</li>
-        <li>Впиши свой ID ниже и сохрани ещё раз. Затем нажми «Старт» у бота. Пока ID не указан, управление недоступно.</li>
-      </ol>
-      <label class="field"><span>Токен бота</span><input id="tg-token" type="password" autocomplete="new-password" spellcheck="false" placeholder="Токен от BotFather"><span class="hint">Хранится в хранилище паролей Windows. Пустое поле сохраняет прежний токен.</span></label>
-      <label class="field"><span>Твой Telegram ID</span><input id="tg-owner" type="text" inputmode="numeric" autocomplete="off"></label>
-      </div>
-      <label class="check"><input id="tg-enabled" type="checkbox"> Включить Telegram-компаньона</label>
-      <label class="check"><input id="tg-auto" type="checkbox"> Присылать итоги после окончания эфира</label>
-      <label class="check"><input id="tg-notify" type="checkbox"> Уведомлять о начале заказанного трека</label>
-      <label class="field"><span>Канал для карточки итогов (необязательно)</span><input id="tg-channel" type="text" placeholder="@канал или -100…"><span class="hint">Бот должен быть администратором канала с правом публикации. Карточка публикуется вместе с автоматическими итогами.</span></label>
-      <div class="acts"><button class="act small key" id="tg-save">Сохранить Telegram</button><button class="act small risky" id="tg-forget">Отключить и удалить токен</button><a class="act small" id="tg-open" hidden target="_blank" rel="noopener">Открыть своего бота</a></div>
-      <div class="state" id="tg-status" role="status" aria-live="polite"></div>
-      <button class="act small" id="tg-test">Отправить тестовое сообщение</button>
-      <div class="hint">Доступ к управлению есть только у указанного владельца в личном чате. Приложение должно работать на компьютере. Не запускай того же бота одновременно в другой программе.</div>
-      <a class="act small" href="https://t.me/songrequest_wrapped_bot?start=support" target="_blank" rel="noopener">Поддержка</a>
+    <div class="col wide">
+      <div class="kicker">Поддержка</div>
+      <a class="act small" href="https://t.me/songrequest_wrapped_bot?start=support" target="_blank" rel="noopener">Написать в Telegram ↗</a>
     </div>
 
     <div class="col">
@@ -756,30 +705,9 @@
     <div class="col">
       <div class="kicker">Проигрыватель YouTube</div>
       <div class="account" id="yt-status"></div>
-      <label class="field" style="margin-top:14px">
-        <span>Браузер, из которого брать доступ к YouTube</span>
-        <select id="yt-browser">
-          <option value="">выбрать самому</option>
-          <option value="chrome">Chrome</option>
-          <option value="edge">Edge</option>
-          <option value="firefox">Firefox</option>
-          <option value="yandex">Яндекс.Браузер</option>
-          <option value="opera">Opera</option>
-          <option value="brave">Brave</option>
-          <option value="vivaldi">Vivaldi</option>
-        </select>
-        <span class="hint">YouTube иногда требует подтвердить, что запросы не от
-          робота. Тогда приложение берёт доступ из браузера, в котором ты вошёл в
-          YouTube — само перебирает те, что стоят на этом компьютере. Указывать
-          браузер вручную нужно редко.
-          <br><br>
-          Помогает это редко: Chrome, Edge, Brave и Яндекс.Браузер держат файл с
-          куками заблокированным, пока открыты, — а закрывать браузер ради заказа
-          никто не будет. Проверка «я не бот» у YouTube временная, приложение само
-          ждёт и пробует ещё раз. Firefox отдаёт куки и на ходу.
-          Применяется к следующему заказу, перезапуск не нужен.</span>
-      </label>
-
+      <p class="hint">По ссылке YouTube сначала ищем песню в Spotify. Вход в YouTube не нужен.</p>
+      <button id="yt-check" type="button" class="act small">Проверить YouTube без звука</button>
+      <div id="yt-check-result" role="status" aria-live="polite"></div>
       <label class="field" style="margin-top:14px">
         <span>Громкость заказов с YouTube — <b id="yt-volume-val">100%</b></span>
         <input type="range" id="yt-volume" min="1" max="100" step="1">
@@ -1061,7 +989,7 @@
       <div class="wxe-tabs" id="wx-tabs" role="tablist">
         <button class="wxe-tab on" data-wtab="style"><svg><use href="#i-layout"></use></svg>Стиль</button>
         <button class="wxe-tab" data-wtab="cover"><svg><use href="#i-image"></use></svg>Обложка</button>
-        <button class="wxe-tab" data-wtab="media"><svg><use href="#i-image-plus"></use></svg>Своё</button>
+        <button class="wxe-tab" data-wtab="media"><svg><use href="#i-image-plus"></use></svg>Слои</button>
         <button class="wxe-tab" data-wtab="color"><svg><use href="#i-palette"></use></svg>Цвет</button>
         <button class="wxe-tab" data-wtab="motion"><svg><use href="#i-sparkles"></use></svg>Анимация</button>
         <button class="wxe-tab" data-wtab="place"><svg><use href="#i-move"></use></svg>Место</button>
@@ -1073,6 +1001,10 @@
         <div class="wxe-group">
           <div class="wxe-label">Окраска <span class="wxe-note" id="wx-fam-name"></span></div>
           <div class="wxe-swatches" id="wx-variants"></div>
+        </div>
+        <div class="wxe-group" id="wx-parts-group" hidden>
+          <div class="wxe-label">Элементы стиля</div>
+          <div class="wxe-parts" id="wx-parts"></div>
         </div>
         <div class="wxe-group" id="wx-gallery-group">
           <div class="wxe-label">Основа <span class="wxe-note">наведи — примерится в кадре</span></div>
@@ -1109,6 +1041,21 @@
         <div class="wxe-group">
           <div class="wxe-label">Куда ставим <span class="wxe-note">выбери место, потом картинку ниже</span></div>
           <div class="wxe-slots" id="wx-slots"></div>
+        </div>
+
+        <div class="wxe-group" id="wx-bg-target-group" hidden>
+          <div class="wxe-label">Фон каждого слоя</div>
+          <div id="wx-bg-target"></div>
+          <div class="pc-layer-fill">
+            <label><input id="pc-fill-color" type="color" value="#17273c"> Цвет слоя</label>
+            <button type="button" id="pc-fill-reset">Без заливки</button>
+          </div>
+          <div class="pc-layer-actions">
+            <button type="button" id="pc-layer-enable" hidden>Включить панель</button>
+            <button type="button" id="pc-layer-hide">Скрыть фон</button>
+            <button type="button" id="pc-layer-copy">Копировать на другой слой</button>
+            <button type="button" id="pc-layer-clear">Убрать фон</button>
+          </div>
         </div>
 
         <div class="wxe-group">
@@ -1268,13 +1215,37 @@
         <div class="wxe-group">
           <div class="wxe-label">Что на плашке</div>
           <label class="wxe-switch"><input type="checkbox" id="wx-by-on"><i></i>
-            <span><b>Ник заказчика</b><small>«заказал ник» под артистом. Без него — просто «заказ зрителя».</small></span></label>
+            <span><b>Ник заказчика</b><small>Показывать имя зрителя под артистом.</small></span></label>
           <label class="wxe-switch"><input type="checkbox" id="wx-bar-on"><i></i>
             <span><b>Полоса времени</b></span></label>
           <label class="wxe-switch"><input type="checkbox" id="wx-time-on"><i></i>
             <span><b>Время цифрами</b><small>«1:24 / 3:51».</small></span></label>
           <label class="wxe-switch"><input type="checkbox" id="wx-eq-on"><i></i>
             <span><b>Эквалайзер</b><small>Пляшущие столбики: видно, что музыка живая. На паузе ложатся.</small></span></label>
+          <label class="wxe-switch"><input type="checkbox" id="wx-lyrics-on"><i></i>
+            <span><b>Субтитры (CC)</b><small>Синхронный текст песни (.LRC) в 2 строки под или рядом с плашкой.</small></span></label>
+          <div class="wxe-flash" id="wx-lyrics-opts" hidden>
+            <label class="wxe-switch"><input type="checkbox" id="wx-lyrics-wrap"><i></i>
+              <span><b>Перенос длинных строк</b><small>Переносит текст целиком вместо бегущей строки, чтобы не обрезался конец.</small></span></label>
+            <label class="wxe-slider">
+              <span>Размер текста CC <b id="wx-lyrics-fs-val">100%</b></span>
+              <input type="range" id="wx-lyrics-fs" min="85" max="220" step="5">
+            </label>
+            <label class="wxe-slider">
+              <span>Ширина окна CC <b id="wx-lyrics-bw-val">100%</b></span>
+              <input type="range" id="wx-lyrics-bw" min="85" max="180" step="5">
+            </label>
+            <label class="wxe-slider">
+              <span>Сдвиг тайминга CC <b id="wx-lyrics-off-val">0 мс</b></span>
+              <input type="range" id="wx-lyrics-off" min="-3000" max="3000" step="50">
+            </label>
+            <div class="wxe-seg small" id="wx-lyrics-quick">
+              <button data-lyr-act="off-minus">-50 мс</button>
+              <button data-lyr-act="off-zero">0 мс</button>
+              <button data-lyr-act="off-plus">+50 мс</button>
+              <button data-lyr-act="reset">1:1</button>
+            </div>
+          </div>
           <label class="wxe-switch"><input type="checkbox" id="wx-own-on"><i></i>
             <span><b>Своя музыка тоже</b><small>Не только заказы, но и то, что слушаешь сам — с подписью «музыка канала». Сними, если свой плейлист светить не хочешь: тогда и в панели «В эфире» будет только во время заказов.</small></span></label>
         </div>
@@ -1338,7 +1309,7 @@
 
     </div>
   </div>
-</div>
+</main>
 
 <div id="fix" hidden>
   <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="fix-head">
@@ -1371,16 +1342,14 @@
      страницы, иначе она играла бы на каждое F5) и уходит сама. -->
 <!-- Мастер первой настройки. Слева дорожка шагов, справа один шаг за раз. -->
 <div class="setup" id="setup" hidden>
-  <div class="setup-progress"><i id="setup-progress-line"></i></div>
-  <aside class="setup-rail">
-    <h2>Настройка</h2>
-    <div class="rail-sub">Один раз, минут пятнадцать. Любой шаг можно пропустить
-      и вернуться к нему потом.</div>
-    <div id="setup-rail-steps"></div>
-    <div class="rail-tail">
-      <button data-act="close">закрыть и настроить потом</button>
+  <div class="su-top">
+    <strong>PlayCrowd</strong>
+    <div class="su-lang" data-no-i18n>
+      <button data-act="lang" data-lang="ru" aria-label="Русский">RU</button>
+      <button data-act="lang" data-lang="en" aria-label="English">EN</button>
     </div>
-  </aside>
+    <button class="su-later" data-act="close">Настроить позже</button>
+  </div>
   <div class="setup-body">
     <div class="setup-card" id="setup-card"></div>
   </div>
@@ -1396,9 +1365,13 @@
 <script src="/static/widget-fx.js"></script>
 <script src="/static/order-sound.js"></script>
 <script src="/static/i18n-sound.js"></script>
+<script src="/static/queue-panel.js"></script>
+<script src="/static/preflight.js"></script>
+<script src="/static/stream-demo.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/panel-scenes.js"></script>
-<script src="/static/panel-telegram.js"></script>
+
 <script src="/static/setup.js"></script>
+<script src="/static/playcrowd.js"></script>
 </body>
 </html>

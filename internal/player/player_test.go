@@ -391,3 +391,19 @@ func TestFailedPlaybackDoesNotStall(t *testing.T) {
 		t.Fatal("неудачный заказ остался висеть как играющий")
 	}
 }
+
+func TestTransportPauseSeekResume(t *testing.T) {
+	p, _, _ := newPlayer(t)
+	p.now = &Now{StartedAt: time.Now().Add(-30 * time.Second)}
+	for _, ms := range []int{30000, 30500, 98000, 0, 23456} {
+		p.syncTransport(ms, false)
+		n := p.Now()
+		if !n.Paused() || int(n.Elapsed().Milliseconds()) != ms {
+			t.Fatalf("pause %d: %v", ms, n.Elapsed())
+		}
+	}
+	p.syncTransport(23456, true)
+	if n := p.Now(); n.Paused() || n.Elapsed() < 23456*time.Millisecond || n.Elapsed() > 24*time.Second {
+		t.Fatal(n)
+	}
+}

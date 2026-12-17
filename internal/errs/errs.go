@@ -84,6 +84,7 @@ const (
 	// YouTubeAskNone — решают судьбу заказа с YouTube, который уже не ждёт:
 	// стример нажал кнопку ровно тогда, когда вышел срок.
 	YouTubeAskNone Code = "YT-07"
+	YouTubeNetwork Code = "YT-08"
 
 	// Обход блокировок
 	TunnelNoKey        Code = "OB-01" // ключ не вставлен или в нём ничего нет

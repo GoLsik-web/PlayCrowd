@@ -49,13 +49,6 @@ type Player struct {
 	// gen — номер запуска. По нему завершившийся процесс понимает, что его
 	// уже сменил следующий, и не стирает чужую ссылку.
 	gen uint64
-	// cookieBrowser — браузер, куки которого подошли. Запоминаем, чтобы не
-	// перебирать список на каждом заказе.
-	cookieBrowser string
-	// Preferred — браузер, выбранный стримером вручную. Если он задан,
-	// перебор не нужен.
-	Preferred string
-
 	// baseVolume — громкость Spotify на момент снимка, volumePercent —
 	// ползунок в панели. Итог считает finalVolume, см. volume.go.
 	baseVolume    int
@@ -98,10 +91,16 @@ func (p *Player) via(ctx context.Context, raise bool) (socks, http string) {
 	p.mu.Lock()
 	route := p.route
 	p.mu.Unlock()
-	if route == nil {
-		return "", ""
+	if route != nil {
+		if socks, http = route(ctx, raise); socks != "" || raise {
+			return socks, http
+		}
 	}
-	return route(ctx, raise)
+	if !raise {
+		px := desktopProxy()
+		return px, px
+	}
+	return "", ""
 }
 
 // NewPlayer создаёт плеер.
@@ -146,14 +145,6 @@ func (p *Player) Lookup(ctx context.Context, url string) (*Track, error) {
 	return p.metadata(ctx, url)
 }
 
-// browsers — откуда пробуем взять куки. YouTube всё чаще требует
-// подтверждения «я не бот», и без куки живого браузера отвечает отказом.
-// metadata спрашивает у yt-dlp сведения о ролике, не качая его.
-//
-// Сначала пробуем без куки: так быстрее и не трогает чужой браузер. Если
-// YouTube потребовал подтвердить, что мы не бот, — повторяем с куками из
-// браузера стримера. Найденный браузер запоминаем, чтобы не перебирать
-// список на каждом заказе.
 func (p *Player) metadata(ctx context.Context, target string) (*Track, error) {
 	ytdlp, _ := p.tools.Paths()
 	if ytdlp == "" {
@@ -163,151 +154,38 @@ func (p *Player) metadata(ctx context.Context, target string) (*Track, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
-	// Сначала — как есть (через обход, если он уже поднят). Отказ «не бот»
-	// означает, что YouTube не любит наш адрес, и лечится сменой адреса, а не
-	// куками: пробуем через обход, а если уже шли через него — через другой
-	// его сервер.
 	proxy, _ := p.via(ctx, false)
-	out, stderr, err := p.runYtdlp(ctx, ytdlp, "", proxy, target)
+	out, stderr, err := p.runYtdlp(ctx, ytdlp, proxy, target)
+	if err != nil && (transportFailure(stderr) || needsCookies(stderr)) && ctx.Err() == nil {
+		if next := p.retryRoute(ctx, proxy); next != "" && next != proxy && ctx.Err() == nil {
+			proxy = next
+			out, stderr, err = p.runYtdlp(ctx, ytdlp, proxy, target)
+		}
+	}
+	if err != nil && (transportFailure(stderr) || ctx.Err() != nil) {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return nil, ctx.Err()
+		}
+		return nil, errs.Wrap(errs.YouTubeNetwork, "Нет связи с YouTube. Проверь интернет и настройки обхода, затем повтори поиск.", err)
+	}
 	if err == nil {
-		track, perr := parseInfo(out)
-		if perr == nil {
-			return track, nil
-		}
-		// YouTube ответил, просто ничего не нашлось — куки и обход тут не
-		// помогут, а перебор браузеров стоил 10 секунд и подменял причину
-		// на «не бот».
-		return nil, perr
-	} else if needsCookies(stderr) {
-		p.log.Info("YouTube просит подтвердить, что мы не бот — пробую через обход", "уже_через_обход", proxy != "")
-		p.mu.Lock()
-		bad := p.routeBad
-		p.mu.Unlock()
-		if proxy != "" && bad != nil {
-			bad()
-		}
-		if px, _ := p.via(ctx, true); px != "" {
-			out, _, err := p.runYtdlp(ctx, ytdlp, "", px, target)
-			if err == nil {
-				if track, perr := parseInfo(out); perr == nil {
-					p.log.Info("через обход YouTube отдал ролик")
-					return track, nil
-				}
-			}
-			proxy = px
-		}
-	} else {
-		p.log.Warn("yt-dlp не смог найти ролик", "запрос", target, "ошибка", err, "жалобы", strings.TrimSpace(stderr))
-		return nil, errs.Wrap(errs.YouTubeNotFound, notFoundText(stderr), err)
+		return parseInfo(out)
 	}
-
-	// Порядок попыток: как есть, потом запомненный браузер, потом перебор
-	// установленных.
-	// Первая попытка без куки уже сделана выше, и YouTube сказал «не бот».
-	var attempts []string
-	switch {
-	case p.Preferred != "":
-		attempts = []string{browserArg(p.Preferred)}
-	case p.browser() != "":
-		attempts = []string{p.browser()}
-	default:
-		attempts = installedBrowsers()
+	if needsCookies(stderr) {
+		return nil, errs.Wrap(errs.YouTubeCookies, cookiesText, err)
 	}
-
-	var (
-		lastErr    = err
-		lastStderr = stderr
-		// botCheck запоминаем отдельно: причина отказа именно в нём, а
-		// жалобы последнего браузера её уже не содержат.
-		botCheck = true
-	)
-	for _, browser := range attempts {
-		out, stderr, err := p.runYtdlp(ctx, ytdlp, browser, proxy, target)
-		if stderr != "" {
-			lastStderr = stderr
-		}
-		if err == nil {
-			track, perr := parseInfo(out)
-			if perr == nil {
-				p.rememberBrowser(browser)
-				return track, nil
-			}
-			lastErr = perr
-			continue
-		}
-
-		lastErr = err
-
-		if browser == "" {
-			// Первая попытка была без куки. Если YouTube отказал не из-за
-			// проверки «я не бот», перебирать браузеры бессмысленно.
-			if !needsCookies(stderr) {
-				break
-			}
-			botCheck = true
-			p.log.Info("YouTube просит подтвердить, что мы не бот — пробую куки браузера")
-			continue
-		}
-
-		// Куки конкретного браузера не подошли — это нормально: Chrome на
-		// Windows часто не отдаёт их вовсе. Пробуем следующий.
-		p.log.Debug("не подошли куки браузера", "браузер", browser)
-	}
-
-	// Проверка «я не бот» у YouTube временная: она прилетает пачками и через
-	// несколько секунд отпускает. 27.08 владелец получил её на ссылку, а
-	// ровно та же ссылка минутой позже открылась без единой куки — и это
-	// при том, что ни в одном браузере доступа не нашлось.
-	//
-	// Раз так, отказываться после перебора браузеров рано: заказ дешевле
-	// подождать пару секунд, чем отменить. Куки к этому моменту всё равно
-	// испробованы, поэтому пробуем ровно так же, как в первый раз, — начисто.
-	//
-	// Пауза одна и короткая: на весь подбор заказа отведено двадцать пять
-	// секунд, из них перебор браузеров уже съел несколько. Лучше один
-	// честный повтор, чем упереться в срок и оставить зрителя вообще без
-	// ответа.
-	if botCheck && sleepCtx(ctx, 3*time.Second) {
-		p.log.Info("YouTube не пустил и с куками — жду и пробую ещё раз начисто")
-		out, stderr, err := p.runYtdlp(ctx, ytdlp, "", proxy, target)
-		if stderr != "" {
-			lastStderr = stderr
-		}
-		if err == nil {
-			track, perr := parseInfo(out)
-			if perr == nil {
-				p.log.Info("со второго захода YouTube отдал ролик")
-				return track, nil
-			}
-			lastErr = perr
-		} else {
-			lastErr = err
-		}
-	}
-
-	p.log.Warn("yt-dlp не смог найти ролик",
-		"запрос", target, "ошибка", lastErr, "жалобы", strings.TrimSpace(lastStderr))
-	if botCheck {
-		// Раньше здесь стояло notFoundText("bot") — попытка заставить
-		// функцию выдать текст про куки условным словом. Слово это её
-		// проверку не проходило, и стример получал «На YouTube ничего не
-		// нашлось» ровно тогда, когда ролик есть, а не пускают. Диагноз
-		// известен наверняка, поэтому и текст берём прямой.
-		return nil, errs.Wrap(errs.YouTubeCookies, cookiesText, lastErr)
-	}
-	return nil, errs.Wrap(errs.YouTubeNotFound, notFoundText(lastStderr), lastErr)
+	return nil, errs.Wrap(errs.YouTubeNotFound, "На YouTube ничего не нашлось.", err)
 }
 
-// runYtdlp запускает yt-dlp и отдельно возвращает его жалобы: без них
-// разобрать чужую проблему по логу невозможно.
-func (p *Player) runYtdlp(ctx context.Context, ytdlp, browser, proxy, target string) (out []byte, stderr string, err error) {
-	args := []string{"--dump-single-json", "--no-warnings", "--no-playlist", "--skip-download"}
+func (p *Player) runYtdlp(ctx context.Context, ytdlp, proxy, target string) (out []byte, stderr string, err error) {
+	args := []string{"--ignore-config", "--socket-timeout", "10", "--extractor-retries", "1", "--dump-single-json", "--no-warnings", "--no-playlist", "--skip-download"}
+	if strings.HasPrefix(target, "ytsearch1:") {
+		args = append(args, "--flat-playlist")
+	}
 	if proxy != "" {
 		args = append(args, "--proxy", proxy)
 	}
-	if browser != "" {
-		args = append(args, "--cookies-from-browser", browser)
-	}
+	args = runtimeArgs(args)
 	// «--» отделяет ключи от адреса: что бы ни пришло в target, дальше это
 	// уже не может быть прочитано как ключ yt-dlp.
 	args = append(args, "--", target)
@@ -320,73 +198,62 @@ func (p *Player) runYtdlp(ctx context.Context, ytdlp, browser, proxy, target str
 
 	out, err = cmd.Output()
 	stderr = errBuf.String()
-	if stderr != "" {
-		p.log.Debug("yt-dlp", "браузер", browser, "через_обход", proxy != "", "жалобы", strings.TrimSpace(stderr))
-	}
-	// yt-dlp умеет выйти с нулевым кодом, ничего не найдя.
 	if err == nil && len(bytes.TrimSpace(out)) == 0 {
 		err = errors.New("yt-dlp вернул пустой ответ")
 	}
 	return out, stderr, err
 }
 
+func transportFailure(stderr string) bool {
+	low := strings.ToLower(stderr)
+	for _, part := range []string{"proxyerror", "unable to connect to proxy", "tunnel connection failed", "502 bad gateway", "503 service unavailable", "504 gateway", "connection timed out", "read timed out", "connection reset", "failed to resolve", "temporary failure in name resolution", "network is unreachable", "connection refused"} {
+		if strings.Contains(low, part) {
+			return true
+		}
+	}
+	return false
+}
+
+// Не переключаемся с настроенного прокси на прямой запрос.
+func (p *Player) retryRoute(ctx context.Context, proxy string) string {
+	p.mu.Lock()
+	bad := p.routeBad
+	p.mu.Unlock()
+	if proxy != "" && bad != nil {
+		bad()
+	}
+	next, _ := p.via(ctx, true)
+	return next
+}
+
 // needsCookies распознаёт требование YouTube подтвердить, что мы не бот.
 func needsCookies(stderr string) bool {
 	low := strings.ToLower(stderr)
 	return strings.Contains(low, "confirm you") && strings.Contains(low, "bot") ||
-		strings.Contains(low, "cookies") ||
+		strings.Contains(low, "http error 429") ||
 		strings.Contains(low, "sign in to confirm")
 }
 
-// cookiesText — что сказать, когда YouTube требует доказать, что мы не робот.
-//
-// Совет тут ровно один, и он про подождать. Куки из браузера — путь, который
-// на Windows чаще не работает, чем работает: Chrome, Edge, Brave и
-// Яндекс.Браузер держат файл с куками заблокированным, пока браузер открыт
-// («Could not copy Chrome cookie database»), а закрывать браузер посреди
-// эфира никто не станет. Проверка же у YouTube временная и отпускает сама.
-const cookiesText = "YouTube потребовал подтвердить, что запросы не от робота, и не отдал ролик. " +
-	"Это ненадолго — попробуй ту же ссылку через минуту или закажи трек текстом. " +
-	"Приложение уже подождало и попробовало ещё раз."
-
-// notFoundText объясняет отказ человеческими словами.
-func notFoundText(stderr string) string {
-	if needsCookies(stderr) {
-		return cookiesText
-	}
-	return "На YouTube ничего не нашлось."
-}
-
-// browser отдаёт запомненный браузер.
-func (p *Player) browser() string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.cookieBrowser
-}
-
-func (p *Player) rememberBrowser(b string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if b != "" && p.cookieBrowser != b {
-		p.log.Info("беру куки YouTube из браузера", "браузер", b)
-	}
-	p.cookieBrowser = b
-}
+const cookiesText = "YouTube ограничил воспроизведение. Проверь ключ обхода в PlayCrowd и повтори проверку YouTube без звука."
 
 // parseInfo разбирает ответ yt-dlp. Отдельной функцией, чтобы разбор можно
 // было проверить тестами, не запуская сам yt-dlp.
 func parseInfo(out []byte) (*Track, error) {
 	var raw struct {
-		ID       string  `json:"id"`
-		Title    string  `json:"title"`
-		Uploader string  `json:"uploader"`
-		Artist   string  `json:"artist"`
-		Track    string  `json:"track"`
-		Duration float64 `json:"duration"`
-		IsLive   bool    `json:"is_live"`
-		Category string  `json:"categories_str"`
-		Thumb    string  `json:"thumbnail"`
-		WebURL   string  `json:"webpage_url"`
+		ID         string  `json:"id"`
+		Title      string  `json:"title"`
+		Uploader   string  `json:"uploader"`
+		Artist     string  `json:"artist"`
+		Track      string  `json:"track"`
+		Duration   float64 `json:"duration"`
+		IsLive     bool    `json:"is_live"`
+		LiveStatus string  `json:"live_status"`
+		Thumbnails []struct {
+			URL string `json:"url"`
+		} `json:"thumbnails"`
+		Category string `json:"categories_str"`
+		Thumb    string `json:"thumbnail"`
+		WebURL   string `json:"webpage_url"`
 		// Поиск возвращает список — берём первый.
 		Entries []json.RawMessage `json:"entries"`
 		Type    string            `json:"_type"`
@@ -402,7 +269,13 @@ func parseInfo(out []byte) (*Track, error) {
 		return nil, errs.New(errs.YouTubeNotFound, "На YouTube ничего не нашлось.")
 	}
 	if len(raw.Entries) > 0 {
-		if err := json.Unmarshal(raw.Entries[0], &raw); err != nil {
+		entry := raw.Entries[0]
+		if bytes.Equal(bytes.TrimSpace(entry), []byte("null")) {
+			return nil, errs.New(errs.YouTubeNotFound, "На YouTube ничего не нашлось.")
+		}
+		raw.ID, raw.WebURL, raw.Title, raw.Thumb = "", "", "", ""
+		raw.Thumbnails = nil
+		if err := json.Unmarshal(entry, &raw); err != nil {
 			return nil, errs.Wrap(errs.YouTubeBadResponse, "yt-dlp ответил непонятным образом.", err)
 		}
 	}
@@ -417,11 +290,14 @@ func parseInfo(out []byte) (*Track, error) {
 		URL:        firstNonEmpty(raw.WebURL, "https://www.youtube.com/watch?v="+raw.ID),
 		DurationMs: int(raw.Duration * 1000),
 		CoverURL:   raw.Thumb,
-		IsLive:     raw.IsLive,
+		IsLive:     raw.IsLive || raw.LiveStatus == "is_live" || raw.LiveStatus == "is_upcoming",
 		Category:   raw.Category,
 	}
 	// yt-dlp иногда знает отдельно название трека — оно точнее заголовка
 	// ролика, в котором обычно мусор.
+	if t.CoverURL == "" && len(raw.Thumbnails) > 0 {
+		t.CoverURL = raw.Thumbnails[len(raw.Thumbnails)-1].URL
+	}
 	if raw.Track != "" {
 		t.Title = raw.Track
 	}
@@ -507,15 +383,11 @@ func (p *Player) Play(ctx context.Context, url string) error {
 		p.mu.Lock()
 		p.tmpFile = file
 		p.mu.Unlock()
-	} else if b := p.browser(); b != "" {
-		// mpv отдаёт ссылку тому же yt-dlp, и ему нужны те же куки: иначе
-		// метаданные найдутся, а поток — нет.
-		args = append(args, "--ytdl-raw-options=cookies-from-browser="+b)
 	}
 	// Тот же разделитель, что и у yt-dlp: адрес не должен превратиться в ключ.
 	args = append(args, "--", target)
 
-	cmd := exec.Command(mpv, args...)
+	cmd := exec.Command(mpv, mpvArgs(args...)...)
 	hideWindow(cmd)
 
 	if err := cmd.Start(); err != nil {
@@ -539,28 +411,33 @@ func (p *Player) Play(ctx context.Context, url string) error {
 // tunnel=false — обход не нужен, mpv возьмёт ролик сам.
 func (p *Player) download(ctx context.Context, url string) (file string, tunnel bool, err error) {
 	socks, _ := p.via(ctx, false)
-	if socks == "" {
+	if socks == "" && !IsLink(url) {
 		return "", false, nil
 	}
-	file, err = p.fetchAudio(ctx, socks, url)
-	if err != nil {
-		// Сервер обхода пускает на youtube.com, но узел с самим звуком
-		// через него молчит — 12.10 так было со шведским сервером. Берём
-		// другой сервер и пробуем ещё раз.
-		p.mu.Lock()
-		bad := p.routeBad
-		p.mu.Unlock()
-		if bad != nil {
-			bad()
-			if px, _ := p.via(ctx, true); px != "" {
-				file, err = p.fetchAudio(ctx, px, url)
-			}
-		}
-	}
+	file, err = p.audioWithRetry(ctx, socks, func(proxy string) (string, error) {
+		return p.fetchAudio(ctx, proxy, url)
+	})
 	if err != nil {
 		return "", true, err
 	}
 	return file, true, nil
+}
+
+// Use only the configured fallback. Never drop a proxy or retry the same endpoint.
+func (p *Player) audioWithRetry(ctx context.Context, proxy string, fetch func(string) (string, error)) (string, error) {
+	file, err := fetch(proxy)
+	if err == nil || ctx.Err() != nil {
+		return file, err
+	}
+	switch errs.CodeOf(err) {
+	case errs.YouTubeCookies, errs.YouTubeNetwork, errs.YouTubePlay:
+	default:
+		return file, err
+	}
+	if next := p.retryRoute(ctx, proxy); next != "" && next != proxy && ctx.Err() == nil {
+		return fetch(next)
+	}
+	return file, err
 }
 
 // Prefetch скачивает звук заранее, пока в эфире ещё играет Spotify.
@@ -716,7 +593,7 @@ func (p *Player) TestSound(ctx context.Context, device string) error {
 	}
 	args = append(args, "--", "av://lavfi:sine=frequency=660:duration=1.2")
 
-	cmd := exec.CommandContext(ctx, mpv, args...)
+	cmd := exec.CommandContext(ctx, mpv, mpvArgs(args...)...)
 	hideWindow(cmd)
 	if err := cmd.Run(); err != nil {
 		return errs.Wrap(errs.YouTubePlay, "Сигнал не прозвучал: mpv не смог открыть это устройство.", err)
@@ -735,7 +612,7 @@ func (p *Player) Devices(ctx context.Context) ([]app.AudioDevice, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, mpv, "--audio-device=help")
+	cmd := exec.CommandContext(ctx, mpv, mpvArgs("--audio-device=help")...)
 	hideWindow(cmd)
 
 	out, err := cmd.Output()
@@ -785,14 +662,13 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-// SetOptions меняет устройство звука и браузер на ходу.
+// SetOptions меняет устройство звука и громкость на ходу.
 //
 // Поля читает горутина проигрывания, поэтому только под блокировкой: голое
 // присваивание снаружи — гонка.
-func (p *Player) SetOptions(device, browser string, volumePercent int) {
+func (p *Player) SetOptions(device string, volumePercent int) {
 	p.mu.Lock()
 	p.Device = device
-	p.Preferred = browser
 	changed := p.volumePercent != volumePercent
 	p.mu.Unlock()
 
@@ -826,21 +702,31 @@ func (p *Player) fetchAudio(ctx context.Context, proxy, url string) (string, err
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	started := time.Now()
-	cmd := exec.CommandContext(ctx, ytdlp,
-		"-f", "bestaudio/best", "--no-playlist", "--no-part", "--no-warnings",
-		"--force-overwrites", "--proxy", proxy,
-		// Молчащий узел должен отвалиться быстро, а не держать заказ минутами.
-		"--socket-timeout", "15", "--retries", "2",
-		"-o", filepath.Join(dir, "%(id)s.%(ext)s"),
-		"--print", "after_move:filepath",
-		"--", url)
-	hideWindow(cmd)
+	return p.audioTo(ctx, ytdlp, proxy, url, dir, started)
+}
+func (p *Player) audioTo(ctx context.Context, ytdlp, proxy, url, dir string, started time.Time) (string, error) {
+	args := []string{"--ignore-config", "--match-filter", "!is_live", "-f", "bestaudio/best", "--no-playlist", "--no-part", "--no-warnings", "--force-overwrites", "--socket-timeout", "15", "--retries", "2", "--extractor-retries", "1", "-o", filepath.Join(dir, "%(id)s.%(ext)s"), "--print", "after_move:filepath"}
+	if proxy != "" {
+		args = append(args, "--proxy", proxy)
+	}
+	args = runtimeArgs(args)
 	var errBuf bytes.Buffer
+	cmd := exec.CommandContext(ctx, ytdlp, append(args, "--", url)...)
+	hideWindow(cmd)
 	cmd.Stderr = &errBuf
 	out, err := cmd.Output()
 	if err != nil {
-		p.log.Warn("не скачал звук с YouTube через обход", "ошибка", err, "жалобы", strings.TrimSpace(errBuf.String()))
+		if transportFailure(errBuf.String()) {
+			return "", errs.Wrap(errs.YouTubeNetwork, "Нет связи с YouTube. Проверь интернет и настройки обхода, затем повтори поиск.", err)
+		}
+		if needsCookies(errBuf.String()) {
+			return "", errs.Wrap(errs.YouTubeCookies, cookiesText, err)
+		}
+		p.log.Warn("не скачал звук с YouTube через обход", "ошибка", err)
 		return "", errs.Wrap(errs.YouTubePlay, "Не получилось скачать звук с YouTube.", err)
+	}
+	if len(bytes.TrimSpace(out)) == 0 {
+		return "", errs.New(errs.YouTubeNotFound, "На YouTube ничего не нашлось.")
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	file := strings.TrimSpace(lines[len(lines)-1])
@@ -849,4 +735,41 @@ func (p *Player) fetchAudio(ctx context.Context, proxy, url string) (string, err
 	}
 	p.log.Info("звук с YouTube скачан через обход", "мс", time.Since(started).Milliseconds())
 	return file, nil
+}
+
+func runtimeArgs(args []string) []string {
+	if path, err := exec.LookPath("node"); err == nil && filepath.IsAbs(path) {
+		args = append(args, "--js-runtimes", "node:"+path)
+	}
+	return args
+}
+
+// CheckPlayback не трогает очередь, mpv эфира и его временные файлы.
+func (p *Player) CheckPlayback(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	ytdlp, mpv := p.tools.Paths()
+	dir, err := os.MkdirTemp("", "playcrowd-check-")
+	if err != nil {
+		return errs.Wrap(errs.YouTubePlay, "Не смог подготовить папку для звука.", err)
+	}
+	defer os.RemoveAll(dir)
+	proxy, _ := p.via(ctx, false)
+	file, err := p.audioWithRetry(ctx, proxy, func(px string) (string, error) {
+		return p.audioTo(ctx, ytdlp, px, "https://www.youtube.com/watch?v=jNQXAC9IVRw", dir, time.Now())
+	})
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, mpv, mpvArgs("--no-config", "--ao=null", "--no-video", "--length=2", "--", file)...)
+	hideWindow(cmd)
+	if err := cmd.Run(); err != nil {
+		return errs.Wrap(errs.YouTubePlay, "Не удалось воспроизвести тестовый звук через mpv.", err)
+	}
+	return nil
+}
+
+// Windows может включить pseudo-gui и удерживать процесс после конца трека.
+func mpvArgs(args ...string) []string {
+	return append([]string{"--player-operation-mode=cplayer", "--force-window=no", "--idle=no", "--keep-open=no", "--no-terminal"}, args...)
 }

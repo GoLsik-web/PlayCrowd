@@ -144,7 +144,7 @@
   let off = null;
   function word(ctx, cx, y, size, t0, t, fade) {
     if (fade <= 0 || t < t0) return;
-    const text = "songrequest";
+    const text = "PlayCrowd";
     const dpr = ctx.getTransform().a || 1;
     off = off || document.createElement("canvas");
     const o = off.getContext("2d");
@@ -337,7 +337,7 @@
 
   const V_HIT = 1.5;
 
-  function vinyl(ctx, t, W, H) {
+  function vinyl(ctx, t, W, H, transition=false) {
     const u = Math.min(W, H) / 700, cx = W / 2 - 14 * u, cy = H / 2 - 40 * u, R = 112 * u;
     const disc = E.outCubic(seg(t, 0.55, 1.05));
     const spin = Math.max(0, t - 0.6);
@@ -444,7 +444,7 @@
 
     // тонарм: выезжает, опускает иглу, после — уходит
     const arm = () => {
-      const pin = seg(t, 0.95, V_HIT - 0.05), pout = seg(t, 2.2, 2.55);
+      const pin = seg(t, 0.95, V_HIT - 0.05), pout = (transition?seg(t,1.99,2.41):seg(t,2.2,2.55));
       if (pin <= 0 || pout >= 1) return;
       const px = R * 1.22, py = -R * 1.02;
       const play = Math.atan2(R * 0.42 - py, R * 0.5 - px);
@@ -512,7 +512,10 @@
       }
     };
 
-    const mark = () => { beats(); record(); arm(); };
+    const mark = () => {
+ if(transition){beats();ctx.save();ctx.globalAlpha=1-E.inOutCubic(seg(t,1.89,2.42));record();ctx.restore();arm();}
+ else {beats();record();arm();}
+ };
 
     ctx.save();
     camera(ctx, t, V_HIT, cx, cy, u);
@@ -520,7 +523,7 @@
     flash(ctx, cx, cy, t, V_HIT, R, u);
     sparks(ctx, cx, cy, t, V_HIT, R, u, 11);
     ctx.restore();
-    word(ctx, cx + 14 * u, cy + R + 76 * u, 42 * u, 1.7, t, 1 - seg(t, 2.35, 2.65));
+    if(transition)return; word(ctx, cx + 14 * u, cy + R + 76 * u, 42 * u, 1.7, t, 1 - seg(t, 2.35, 2.65));
     const p = morph(ctx, t, W, H, u, { x: cx - R, y: cy - R, w: 2 * R, h: 2 * R, r: R }, "#0b0c09");
     if (t >= M0 - 0.05) toDot(ctx, t, W, H, u, cx, cy, () => { record(); });
     return p;
@@ -766,9 +769,41 @@
     src.connect(bp).connect(g).connect(master); src.start(tw);
   }
 
-  window.Splash = {
+  function hybrid(ctx,t,W,H){
+ ctx.save();
+ const u=Math.min(W/1000,H/700);
+ ctx.translate(W/2-500*u,H/2-350*u);ctx.scale(u,u);
+ hybridFrame(ctx,t,1000,700);ctx.restore();
+}
+function hybridFrame(ctx,t,W,H){
+ const q=Math.min(1,Math.max(0,(t-1.89)/.76)), k=q*q*(3-2*q);
+ if(q===0){vinyl(ctx,t,W,H);return}
+ const cx=486+14*k,cy=310;
+ ctx.save();ctx.translate(cx,cy);
+ if(k<1){
+  ctx.save();ctx.scale(1-.12*k,1-.12*k);ctx.translate(-486,-310);
+  vinyl(ctx,Math.min(t,2.52),W,H,true);
+  ctx.restore();
+ }
+ const stroke=(r,w,a,len,color)=>{ctx.beginPath();ctx.arc(0,0,r,a,a+len);ctx.strokeStyle=color;ctx.lineWidth=w;ctx.lineCap="round";ctx.stroke()};
+ const a=.69*k-2.4*(1-k)**2;
+ ctx.save();ctx.globalAlpha=k;
+ for(let j=0;j<7;j++){
+   const r=48+j*10+(94-48-j*10)*k;
+   stroke(r,1+3*k,a-(1-k)*j*.28,Math.PI*2-1.38*k,LIME)
+ }
+ ctx.restore();
+ const z=E.inOutCubic(seg(t,2.06,2.62));
+ if(z>0)stroke(111-17*z+1.6*Math.sin(z*Math.PI),1+45*z,a,Math.PI*2-1.38*k,LIME);
+ const s=15.68+24*k;
+ ctx.translate(2.82+2*k,0);ctx.fillStyle=ctx.strokeStyle=mix(INK,"#ffffff",E.inOutCubic(seg(t,2.06,2.34)));
+ ctx.lineJoin="round";ctx.lineWidth=4+3*k;ctx.beginPath();ctx.moveTo(-s*.7,-s);ctx.lineTo(s,0);ctx.lineTo(-s*.7,s);ctx.closePath();ctx.fill();ctx.stroke();ctx.restore();
+ word(ctx,500,498,42,1.7,t,1-seg(t,2.87,3.14));
+}
+ window.Splash = {hybrid,
     T_END, M0, sound,
     variants: [
+      { id: "hybrid", name: "PlayCrowd", render: hybrid, hit: V_HIT },
       { id: "vinyl", name: "Пластинка", render: vinyl, hit: V_HIT },
       { id: "signal", name: "Сигнал", render: signal, hit: S_HIT },
     ],

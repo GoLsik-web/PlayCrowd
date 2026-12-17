@@ -144,7 +144,9 @@ type Player struct {
 	// длятся доли секунды.
 	startGrace time.Duration
 	// panelMiss — сколько раз подряд панель не узнала играющий заказ.
-	panelMiss int
+	panelMiss     int
+	panelPosition int
+	panelSample   bool
 
 	// volumeTouched — стример двигал громкость Spotify из панели. Тогда после
 	// очереди её надо вернуть на место вместе со всем остальным: иначе заказ
@@ -948,6 +950,7 @@ func (p *Player) await(ctx context.Context, item queue.Item) bool {
 			return toEnd
 		}
 
+		previousLeft := left
 		left = time.Duration(st.Item.DurationMs-st.ProgressMs) * time.Millisecond
 
 		if st.IsPlaying {
@@ -960,7 +963,10 @@ func (p *Player) await(ctx context.Context, item queue.Item) bool {
 			// шесть секунд двигала точку отсчёта на «сейчас», отчего остаток
 			// трека всегда равнялся полной длительности, а срок не наступал
 			// никогда.
-			p.reposition(st.ProgressMs)
+			p.syncTransport(st.ProgressMs, true)
+			if until := time.Now().Add(left + 15*time.Second); left > previousLeft+750*time.Millisecond && until.After(deadline) {
+				deadline = until
+			}
 			endBy = time.Now().Add(left)
 			if left <= 0 {
 				return true
@@ -1002,6 +1008,7 @@ func (p *Player) await(ctx context.Context, item queue.Item) bool {
 			// Раньше срок продлевался на десять секунд на каждой проверке, а
 			// проверки шли чаще, — то есть убегал быстрее, чем шло время, и
 			// заказ висел «играет» вечно. Теперь у паузы свой общий запас.
+			p.syncTransport(st.ProgressMs, false)
 			paused += p.awaitStep()
 			if paused > maxPause {
 				// Музыку остановил человек — возврату здесь делать нечего.
@@ -1124,27 +1131,28 @@ const defaultPoll = 25 * time.Second
 // Elapsed() считает от момента запуска, а трек можно перемотать — тогда весь
 // дальнейший отсчёт врёт. Двигаем момент запуска так, чтобы Elapsed() снова
 // показывал правду.
-func (p *Player) reposition(progressMs int) {
+func (p *Player) syncTransport(progressMs int, playing bool) {
 	p.mu.Lock()
 	if p.now == nil {
 		p.mu.Unlock()
 		return
 	}
-	want := time.Now().Add(-time.Duration(progressMs) * time.Millisecond)
-	// Точка отсчёта берётся из настоящего положения в треке, значит счёт пауз
-	// в неё уже включён и складывать его второй раз нельзя.
-	p.now.Held = 0
-	drift := want.Sub(p.now.StartedAt)
+	at := time.Now()
+	pos := time.Duration(progressMs) * time.Millisecond
+	drift := p.now.Elapsed() - pos
 	if drift < 0 {
 		drift = -drift
 	}
-	// Мелкие расхождения — обычная задержка сети, дёргать из-за них панель
-	// незачем. Двигаем, только когда действительно перемотали.
-	if drift < 2*time.Second {
+	if p.now.Paused() == !playing && ((playing && drift < 750*time.Millisecond) || (!playing && drift < time.Millisecond)) {
 		p.mu.Unlock()
 		return
 	}
-	p.now.StartedAt = want
+	p.now.StartedAt = at.Add(-pos)
+	p.now.Held = 0
+	p.now.HeldFrom = time.Time{}
+	if !playing {
+		p.now.HeldFrom = at
+	}
 	p.mu.Unlock()
 
 	p.log.Debug("положение в треке уточнено", "позиция_мс", progressMs)

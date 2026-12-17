@@ -11,6 +11,7 @@ import (
 	"songrequest/internal/i18n"
 	"songrequest/internal/links"
 	"songrequest/internal/match"
+	"songrequest/internal/queue"
 	"songrequest/internal/twitch"
 )
 
@@ -280,6 +281,10 @@ func (s *Server) resolveOrder(ctx context.Context, r twitch.Redemption) {
 		if s.playElsewhere(ctx, r, req, link, viaLink) {
 			return
 		}
+		note := i18n.T("В Spotify не нашлось")
+		s.state.SetOrderMatch(r.ID, app.OrderMatch{State: app.MatchMissing, Note: note})
+		s.rejectRedemption(s.afterSearch(base), r, note)
+		return
 	}
 
 	s.log.Info("трек найден",
@@ -318,18 +323,14 @@ func (s *Server) resolveOrder(ctx context.Context, r twitch.Redemption) {
 func (s *Server) rejectRedemption(ctx context.Context, r twitch.Redemption, reason string) {
 	refunded := true
 	if r.ID != "" && r.RewardID != "" {
-		if err := s.twitch.RefundRedemption(ctx, r.RewardID, r.ID); err != nil {
-			s.log.Error("не смог вернуть баллы за неудачный заказ", "ошибка", err)
-			s.state.NotifyError(err)
-			refunded = false
-		} else {
-			s.state.SetRedemptionStatus(r.ID, app.OrderRefunded)
-		}
+		item := queue.Item{Source: queue.SourcePoints, Requester: r.UserName, RedemptionID: r.ID, RewardID: r.RewardID}
+		s.recordAction(item, false)
+		refunded = s.refundRecorded(ctx, item, reason)
 	}
 	// Обещать «вернул», когда Twitch возврат не принял, нельзя: зритель
 	// ждёт баллы, которых не будет, пока стример не вернёт их сам.
 	if !refunded {
-		s.say(ctx, i18n.F("@%s, %s. Баллы вернёт стример вручную.", r.UserName, reason))
+		s.say(ctx, i18n.F("@%s, %s. Возврат баллов пока не подтверждён.", r.UserName, reason))
 		return
 	}
 	s.say(ctx, i18n.F("@%s, %s. Баллы вернул.", r.UserName, reason))

@@ -50,13 +50,14 @@ func (s *Server) setupPlayer(cfg *config.File) {
 	// за что. Раньше при закрытом Spotify так молча прокручивалась вся
 	// очередь разом.
 	s.player.OnDropped = func(item queue.Item, err error) {
+		s.recordAction(item, false)
 		go func() {
 			_, text := errs.Describe(err)
 			s.history(item, "rejected", text)
 
 			ctx, cancel := context.WithTimeout(s.baseContext(), 20*time.Second)
 			defer cancel()
-			s.refund(ctx, item, "не получилось включить трек: "+text)
+			s.refundRecorded(ctx, item, "не получилось включить трек: "+text)
 			s.syncPlayback()
 		}()
 	}
@@ -73,14 +74,17 @@ func (s *Server) setupPlayer(cfg *config.File) {
 	// с разным исходом. Теперь строку в историю пишет только это место, и
 	// пишет ту, которая правда.
 	s.player.OnFinished = func(item queue.Item, natural bool) {
+		who, wantRefund := s.takeSkip(item.ID)
+		// Плеер удаляет inflight при выходе из обработчика. Сначала фиксируем итог.
+		s.recordAction(item, natural || !wantRefund)
 		go func() {
-			who, wantRefund := s.takeSkip(item.ID)
+			defer s.activeActions.Delete(item.RedemptionID)
 			if natural {
 				s.history(item, "played", "")
 			} else {
 				s.history(item, "skipped", who)
 			}
-			if item.RedemptionID == "" {
+			if !item.CanRefund() {
 				return
 			}
 
@@ -98,7 +102,7 @@ func (s *Server) setupPlayer(cfg *config.File) {
 			// становится отменённым), так что прежняя причина ставить отметку
 			// «выполнено» здесь больше не действует.
 			if !natural && wantRefund {
-				s.refund(ctx, item, "заказ скипнули")
+				s.refundRecorded(ctx, item, "заказ скипнули")
 				return
 			}
 
@@ -113,7 +117,11 @@ func (s *Server) setupPlayer(cfg *config.File) {
 			var err error
 			for try := 0; try < 4; try++ {
 				if try > 0 {
-					time.Sleep(10 * time.Second)
+					select {
+					case <-s.baseContext().Done():
+						return
+					case <-time.After(10 * time.Second):
+					}
 				}
 				actx, acancel := context.WithTimeout(s.baseContext(), 20*time.Second)
 				err = s.twitch.FulfillRedemption(actx, item.RewardID, item.RedemptionID)
@@ -124,11 +132,13 @@ func (s *Server) setupPlayer(cfg *config.File) {
 			}
 			if err != nil {
 				s.log.Warn("не отметил заказ выполненным", "ошибка", err)
+				s.state.NotifyError(err)
 				return
 			}
 			// Без этой строки в итогах сессии вечно висело «12 заказов ·
 			// 0 принято»: счётчик двигала только ручная кнопка в панели.
 			s.state.SetRedemptionStatus(item.RedemptionID, app.OrderFulfilled)
+			s.finishRefund(item.RedemptionID)
 		}()
 	}
 
@@ -190,6 +200,21 @@ func (s *Server) StartPlayer(ctx context.Context) {
 	if s.player == nil {
 		return
 	}
+	if s.queue != nil {
+		if pending, err := s.queue.PendingRefunds(); err == nil {
+			for _, it := range pending {
+				s.markSeen(it.RedemptionID)
+			}
+			if prev, ok := s.queue.TakeInflight(); ok && prev.RedemptionID != "" {
+				for _, it := range pending {
+					if it.RedemptionID == prev.RedemptionID {
+						s.queue.ForgetInflight(prev)
+						break
+					}
+				}
+			}
+		}
+	}
 	s.recoverInflight(ctx)
 	s.loadYouTubeAsks()
 	// Всё, что лежит в очереди с прошлого запуска, — уже в работе. Отметить
@@ -230,6 +255,7 @@ func (s *Server) syncPlayback() {
 		view = append(view, app.QueueItem{
 			ID:         w.ID,
 			Source:     w.Source,
+			Refundable: w.CanRefund(),
 			Requester:  w.Requester,
 			Title:      w.Title,
 			Artist:     w.Artist,
@@ -265,6 +291,7 @@ func (s *Server) syncPlayback() {
 		view = append(view, app.QueueItem{
 			ID:         it.ID,
 			Source:     it.Source,
+			Refundable: it.CanRefund(),
 			Requester:  it.Requester,
 			Title:      it.Title,
 			Artist:     it.Artist,
@@ -298,18 +325,19 @@ func (s *Server) syncPlayback() {
 	} else {
 		s.noteLastPlayed(fromOrder(now.Item))
 		s.state.SetNow(&app.NowPlaying{
-			Source:     app.SourceOrder,
-			Provider:   now.Item.Provider,
-			Via:        now.Item.Via,
-			Title:      now.Item.Title,
-			Artist:     now.Item.Artist,
-			CoverURL:   now.Item.CoverURL,
-			Requester:  now.Item.Requester,
-			PositionMs: int(now.Elapsed().Milliseconds()),
-			DurationMs: now.Item.DurationMs,
-			Uncertain:  now.Item.Uncertain,
-			Paused:     now.Paused(),
-			Volume:     s.orderVolume(now.Item.Provider),
+			Source:      app.SourceOrder,
+			OrderSource: now.Item.Source,
+			Provider:    now.Item.Provider,
+			Via:         now.Item.Via,
+			Title:       now.Item.Title,
+			Artist:      now.Item.Artist,
+			CoverURL:    now.Item.CoverURL,
+			Requester:   now.Item.Requester,
+			PositionMs:  int(now.Elapsed().Milliseconds()),
+			DurationMs:  now.Item.DurationMs,
+			Uncertain:   now.Item.Uncertain,
+			Paused:      now.Paused(),
+			Volume:      s.orderVolume(now.Item.Provider),
 		})
 	}
 
@@ -335,7 +363,16 @@ func (s *Server) syncPlayback() {
 func (s *Server) enqueue(ctx context.Context, item queue.Item) {
 	cfg := s.cfg.Get()
 
-	if reject := s.check(item.Requester, item, cfg); reject != nil {
+	// Поиск и обращения к Twitch остаются за пределами критической секции.
+	s.admitMu.Lock()
+	reject := s.check(item.Requester, item, cfg)
+	var added queue.Item
+	var err error
+	if reject == nil {
+		added, err = s.queue.Add(item, cfg.DonationPriority)
+	}
+	s.admitMu.Unlock()
+	if reject != nil {
 		// Свой срок: контекст поиска мог уже истечь, и тогда баллы не
 		// вернулись бы, а зритель не узнал бы причину.
 		ctx, cancel := context.WithTimeout(s.baseContext(), 20*time.Second)
@@ -344,16 +381,17 @@ func (s *Server) enqueue(ctx context.Context, item queue.Item) {
 		s.log.Info("заказ отклонён",
 			"зритель", item.Requester, "заказ", item.RawRequest, "причина", reject.Reason)
 		s.history(item, "rejected", reject.Reason)
-		s.refund(ctx, item, reject.Reason)
+		s.recordAction(item, false)
+		s.refundRecorded(ctx, item, reject.Reason)
 		s.state.NotifyWarn(errs.Code(""), i18n.F("Отказ · %s: %s", item.Requester, reject.Reason))
 		s.say(ctx, i18n.F("@%s, заказ не принят: %s", item.Requester, reject.Reason))
 		return
 	}
 
-	added, err := s.queue.Add(item, cfg.DonationPriority)
 	if err != nil {
 		s.log.Error("не смог поставить заказ в очередь", "ошибка", err)
-		s.refund(ctx, item, "у приложения не получилось поставить трек в очередь")
+		s.recordAction(item, false)
+		s.refundRecorded(ctx, item, "у приложения не получилось поставить трек в очередь")
 		return
 	}
 
@@ -402,6 +440,34 @@ func (s *Server) enqueue(ctx context.Context, item queue.Item) {
 	s.announceQueued(ctx, added, place, wait)
 }
 
+func (s *Server) recordAction(item queue.Item, fulfill bool) {
+	if !item.CanRefund() || s.queue == nil {
+		return
+	}
+	s.activeActions.Store(item.RedemptionID, struct{}{})
+	var err error
+	if fulfill {
+		err = s.queue.SaveFulfillment(item)
+	} else {
+		err = s.queue.SaveRefund(item)
+	}
+	if err != nil {
+		s.log.Error("не удалось сохранить статус заказа", "ошибка", err)
+		s.state.NotifyError(err)
+	}
+}
+
+func (s *Server) refundRecorded(ctx context.Context, item queue.Item, reason string) bool {
+	defer s.activeActions.Delete(item.RedemptionID)
+	if !s.refund(ctx, item, reason) {
+		return false
+	}
+	if item.CanRefund() {
+		s.finishRefund(item.RedemptionID)
+	}
+	return true
+}
+
 // refund возвращает баллы за заказ и говорит зрителю, почему.
 // Возвращает false, если баллы вернуть не вышло. Вызывающий обязан на это
 // смотреть, когда собирается ещё и выкинуть заказ из очереди.
@@ -432,9 +498,8 @@ func (s *Server) refund(ctx context.Context, item queue.Item, reason string) boo
 type skipResult struct {
 	// Item — заказ, который убрали. Пусто у ожидания (см. Hurried).
 	Item queue.Item
-	// Refunded — вернулись ли баллы. false бывает и когда заказ пришёл не за
-	// баллы (донат, ручная постановка) — возвращать тогда нечего.
-	Refunded bool
+	// Плеер запрашивает возврат асинхронно.
+	RefundRequested bool
 	// FromQueue — заказ убрали из очереди, а не с эфира.
 	FromQueue bool
 	// Hurried — не скип, а «не жди конца трека стримера, включай заказ».
@@ -459,7 +524,7 @@ func (s *Server) skipPlaying(actor string) (skipResult, error) {
 			s.modLog(actor, "скипнул", artistTitle(li.Artist, li.Title))
 			s.state.Notify("info", i18n.F("%s скипнул: %s", actor, artistTitle(li.Artist, li.Title)))
 			s.player.Skip()
-			return skipResult{Item: *li, Refunded: li.RedemptionID != ""}, nil
+			return skipResult{Item: *li, RefundRequested: li.CanRefund()}, nil
 		}
 		if !s.player.Waiting() {
 			return skipResult{}, errs.New(errs.PlayerIdle, "Сейчас ничего не играет.")
@@ -480,7 +545,7 @@ func (s *Server) skipPlaying(actor string) (skipResult, error) {
 	s.state.Notify("info", i18n.F("%s скипнул: %s", actor, artistTitle(now.Item.Artist, now.Item.Title)))
 	s.player.Skip()
 
-	return skipResult{Item: now.Item, Refunded: now.Item.RedemptionID != ""}, nil
+	return skipResult{Item: now.Item, RefundRequested: now.Item.CanRefund()}, nil
 }
 
 // rememberSkip запоминает оборванный заказ для команды «вернуть».
@@ -558,7 +623,7 @@ func (s *Server) removeFromQueue(ctx context.Context, id int64, refund bool, act
 	}
 
 	what := "удалил"
-	if refund {
+	if refund && item.CanRefund() {
 		what = "удалил и вернул баллы"
 		if !s.refund(ctx, item, "заказ удалён из очереди") {
 			// Twitch не ответил — заказ возвращаем первым, чтобы у зрителя
@@ -582,42 +647,67 @@ func (s *Server) removeFromQueue(ctx context.Context, id int64, refund bool, act
 	return nil
 }
 
-// clearQueue очищает очередь целиком.
-func (s *Server) clearQueue(ctx context.Context, refund bool, actor string) error {
-	// Очистка идёт одной сделкой нарочно: иначе заказ, выхваченный плеером
-	// ровно в этот миг, заиграет бесплатно. Значит вернуть баллы до удаления
-	// нельзя, и остаётся честно сказать, за кого вернуть не вышло.
-	gone, err := s.queue.Clear()
+type clearResult struct {
+	OK            bool   `json:"ok"`
+	Removed       int    `json:"removed"`
+	Refunded      int    `json:"refunded"`
+	Pending       int    `json:"pending"`
+	WithoutRefund int    `json:"without_refund"`
+	Warning       string `json:"warning,omitempty"`
+}
+
+func (s *Server) clearQueue(ctx context.Context, refund bool, actor string) (clearResult, error) {
+	s.refundMu.Lock()
+	defer s.refundMu.Unlock()
+	var result clearResult
+	gone, err := s.queue.ClearWithRefunds(refund)
 	if err != nil {
-		return err
+		return result, err
 	}
-	// Заказ, который ждёт конца трека стримера, из очереди уже вынут, но в
-	// панели виден в ней. 12.10 «очистить» его не трогал, и он заиграл после
-	// очистки.
 	if w := s.player.WaitingItem(); w != nil && s.player.DropWaiting(w.ID) {
 		gone = append(gone, *w)
+		if refund && w.CanRefund() {
+			if err := s.queue.SaveRefund(*w); err != nil {
+				s.log.Error("не записал возврат ожидающего заказа", "ошибка", err)
+			}
+		}
 	}
+	result.Removed = len(gone)
+	s.syncPlayback()
 	var lost []string
 	for _, item := range gone {
-		if refund && !s.refund(ctx, item, "очередь очищена") {
-			lost = append(lost, item.Requester)
-		}
 		s.history(item, "removed", "очередь очищена")
+		if !refund || !item.CanRefund() {
+			result.WithoutRefund++
+			continue
+		}
+		s.markSeen(item.RedemptionID)
+		if ctx.Err() != nil || !s.refund(ctx, item, "очередь очищена") {
+			lost = append(lost, item.Requester)
+			continue
+		}
+		result.Refunded++
+		s.finishRefund(item.RedemptionID)
 	}
-	if len(lost) > 0 {
-		// Молчать здесь нельзя: зритель потратил баллы и не получил ни
-		// трека, ни возврата, а узнать об этом стример может только отсюда.
-		s.log.Error("баллы вернулись не всем", "кому_не_вернулись", lost)
-		s.state.NotifyWarn(errs.TwitchRefund,
-			i18n.F("Баллы вернулись не всем: %s. Верни им вручную через награду на Twitch.", strings.Join(lost, ", ")))
-	}
-
 	s.modLog(actor, "очистил очередь", strconv.Itoa(len(gone))+" "+plural(len(gone), "заказ", "заказа", "заказов"))
-	s.state.Notify("info", i18n.F("%s очистил очередь: %s", actor, strconv.Itoa(len(gone))+" "+
-		i18n.Plural(len(gone), [3]string{"заказ", "заказа", "заказов"}, [2]string{"request", "requests"})))
+	result.Pending = len(lost)
+	result.OK = result.Pending == 0
+	if !result.OK {
+		result.Warning = i18n.F("Очередь очищена. Возврат баллов не подтверждён: %s. Проверь награды Twitch.", strings.Join(lost, ", "))
+		s.state.NotifyWarn(errs.TwitchRefund, result.Warning)
+	} else {
+		s.state.Notify("info", i18n.F("Удалено заказов: %d. Возвратов баллов: %d.", result.Removed, result.Refunded))
+	}
+	return result, nil
+}
 
-	s.syncPlayback()
-	return nil
+func (s *Server) finishRefund(id string) {
+	if s.queue == nil || id == "" {
+		return
+	}
+	if err := s.queue.FinishRefund(id); err != nil {
+		s.log.Warn("не обновил журнал возвратов", "ошибка", err)
+	}
 }
 
 // Кто оборвал заказ.
@@ -698,10 +788,10 @@ func (s *Server) recoverInflight(ctx context.Context) {
 				// Честнее «возвращать нечего» — тогда сработает запасной план.
 				s.player.SetSnapshot(&spotify.Snapshot{CapturedAt: time.Now(), Empty: true})
 			}
-			s.queue.ForgetInflight(item)
 			if s.player.OnFinished != nil {
 				s.player.OnFinished(item, true)
 			}
+			s.queue.ForgetInflight(item)
 			return
 		}
 	}

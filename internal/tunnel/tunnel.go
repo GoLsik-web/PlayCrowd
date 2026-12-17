@@ -552,7 +552,7 @@ func (t *Tunnel) fromSubscription(ctx context.Context, link string, n, total int
 func (t *Tunnel) fetchSubscription(ctx context.Context, url, agent string) ([]byte, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, false, errs.Wrap(errs.TunnelSubscription, "Ссылка на подписку записана непонятно.", err)
+		return nil, false, errs.New(errs.TunnelSubscription, "Ссылка на подписку записана непонятно.")
 	}
 	req.Header.Set("User-Agent", agent)
 	// Номер устройства шлём всем: тем сервисам, что его не спрашивают, он не
@@ -563,8 +563,9 @@ func (t *Tunnel) fetchSubscription(ctx context.Context, url, agent string) ([]by
 
 	resp, err := (&http.Client{Timeout: subTimeout}).Do(req)
 	if err != nil {
+		// net/http includes the private subscription URL in its error.
 		return nil, true, errs.Wrap(errs.TunnelSubscription,
-			"Не получилось скачать список серверов по ссылке. Проверь интернет и саму ссылку.", err)
+			"Не получилось скачать список серверов по ссылке. Проверь интернет и саму ссылку.", ctx.Err())
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 500 {

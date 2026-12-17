@@ -370,3 +370,27 @@ func (c *Client) UnfulfilledRedemptions(ctx context.Context, rewardID string) ([
 	}
 	return list, nil
 }
+
+// RedemptionStatus проверяет результат предыдущего запроса перед повтором.
+func (c *Client) RedemptionStatus(ctx context.Context, rewardID, id string) (string, error) {
+	user := c.Account()
+	if user == nil {
+		return "", errs.New(errs.TwitchAuthExpired, "Сначала подключи Twitch.")
+	}
+	path := fmt.Sprintf("/channel_points/custom_rewards/redemptions?broadcaster_id=%s&reward_id=%s&id=%s", url.QueryEscape(user.ID), url.QueryEscape(rewardID), url.QueryEscape(id))
+	var out struct {
+		Data []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		} `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return "", err
+	}
+	for _, r := range out.Data {
+		if r.ID == id {
+			return r.Status, nil
+		}
+	}
+	return "", errs.New(errs.TwitchRefund, "Не удалось проверить статус награды.")
+}

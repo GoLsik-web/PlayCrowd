@@ -42,6 +42,7 @@ html.preview, html.preview body { width: 100%; height: 100%; }
     <!-- Свой фон плашки: гифка, ролик или встроенная анимация. Под ним
          ничего, над ним — затемнение, чтобы читалось название. -->
     <div class="mbg" id="mbg" aria-hidden="true"></div>
+    <div class="mbg" id="pc-overlay" aria-hidden="true" style="z-index:-1"></div>
     <!-- Слой эффектов: снег, частицы света, лепестки, спидлайны. Пустой у
          всех, кроме семейств, которым он нужен. -->
     <div class="fx" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
@@ -56,10 +57,21 @@ html.preview, html.preview body { width: 100%; height: 100%; }
         <span class="time"><b id="t-now">0:00</b> / <b id="t-len">0:00</b></span>
       </div>
     </div>
+    <div class="skin-root" id="skin" hidden></div>
   </div>
   <!-- Наклейка — соседка плашки, а не её часть: у многих стилей плашка
        обрезает всё, что торчит за край, а наклейка как раз должна торчать. -->
   <div class="sticker" id="sticker" aria-hidden="true"></div>
+  <!-- Субтитры (CC / .LRC) для 17 базовых стилей: независимы от zoom карточки. -->
+  <div class="lyr-box" id="lyr-box">
+    <div class="lyr-row">
+      <span class="lyr-beat"></span>
+      <span class="lyr-ts"></span>
+      <span class="lyr-cur"><span class="lyr-track"><span class="lyr-line"></span></span></span>
+    </div>
+    <div class="lyr-next"></div>
+    <div class="lyr-bar"><i class="lyr-bar-fill" style="width:0%"></i></div>
+  </div>
 </div>
 
 <script src="/static/i18n.js"></script>
@@ -78,6 +90,30 @@ html.preview, html.preview body { width: 100%; height: 100%; }
   const params = new URLSearchParams(location.search);
   const card = $("card");
   const slot = $("slot");
+  const skinEl = $("skin");
+  const lyrBox = $("lyr-box");
+  let activeSkin = "";
+  let lastSkinCover = "";
+  let lastProgressPct = 0;
+  let lastPosMs = 0;
+  let lastDurMs = 0;
+  let showLyrics = false;
+  let lyricsWrap = true;
+  let lyricsOffsetMs = 0;
+  let lyrLines = [];
+  let lyrTrackKey = "";
+  let lyrLastIdx = -999;
+  let lyrFetchSeq = 0;
+  let lyrFetchTimer = null;
+  let lyrController = null;
+  function cancelLyrics() {
+    clearTimeout(lyrFetchTimer);
+    if (lyrController) lyrController.abort();
+    lyrTrackKey = "";
+    lyrLines = [];
+    lyrFetchSeq++;
+  }
+  const isSkinFamily = (fam) => !!(window.WIDGET_SKIN_FAMILIES && window.WIDGET_SKIN_FAMILIES[fam]);
 
   // Без `??`: OBS возит с собой свой браузер, и в старых сборках это не
   // «не поддерживается», а ошибка разбора — тогда не выполняется весь
@@ -157,12 +193,32 @@ html.preview, html.preview body { width: 100%; height: 100%; }
     const { family, variant } = widgetPreset(w.preset);
     card.dataset.family = family.id;
     card.dataset.variant = variant.id;
+    const skinMode = isSkinFamily(family.id);
+    flag("skin", skinMode ? "on" : "");
+    slot.dataset.skin = skinMode ? "on" : "";
     card.dataset.art = w.show_art === false ? "off" : "on";
     showNick = w.show_requester !== false;
+    card.dataset.nick=showNick?"on":"off";
     card.dataset.bar = w.show_bar === false ? "off" : "on";
     // Без этого галочка «Движение» работала только в предпросмотре панели,
     // а в OBS плашка продолжала дёргаться.
     card.dataset.motion = w.motion === false ? "off" : "on";
+    slot.dataset.motion = card.dataset.motion;
+
+    if (showLyrics && !w.show_lyrics) cancelLyrics();
+    showLyrics = !!w.show_lyrics;
+    lyricsWrap = w.lyrics_wrap !== false;
+    lyricsOffsetMs = Number.isFinite(w.lyrics_offset_ms) ? w.lyrics_offset_ms : 0;
+    const lyrFs = Math.min(220, Math.max(85, Number(w.lyrics_font_scale) || 100)) / 100;
+    const lyrBw = Math.min(180, Math.max(85, Number(w.lyrics_box_scale) || 100)) / 100;
+    slot.dataset.lyrics = showLyrics ? "on" : "off";
+    card.dataset.lyrics = showLyrics ? "on" : "off";
+    slot.dataset.lyrWrap = lyricsWrap ? "on" : "off";
+    card.dataset.lyrWrap = lyricsWrap ? "on" : "off";
+    slot.style.setProperty("--lyr-fs", lyrFs.toFixed(2));
+    slot.style.setProperty("--lyr-bw", lyrBw.toFixed(2));
+    card.style.setProperty("--lyr-fs", lyrFs.toFixed(2));
+    card.style.setProperty("--lyr-bw", lyrBw.toFixed(2));
 
     // Поверх набора. Каждый признак ставится, только если выбран: пустой
     // признак значит «как задумано в наборе».
@@ -178,8 +234,8 @@ html.preview, html.preview body { width: 100%; height: 100%; }
     flag("out", w.anim_out || "");
     flag("swap", w.anim_swap || "");
     flag("font", w.font || "");
-    flag("eq", w.show_eq ? "on" : "");
-    flag("time", w.show_time ? "on" : "");
+    flag("eq", w.show_eq ? "on" : "off");
+    flag("time", w.show_time ? "on" : "off");
     if (FONTS[w.font]) card.style.setProperty("--w-title-font", FONTS[w.font]);
     else card.style.removeProperty("--w-title-font");
 
@@ -209,12 +265,32 @@ html.preview, html.preview body { width: 100%; height: 100%; }
     // что кто-то поправил config.json руками.
     const allowed = new Set(WIDGET_TWEAKS.map((t) => t.key));
     for (const t of WIDGET_TWEAKS) card.style.removeProperty(t.key);
-    for (const [key, value] of Object.entries(w.tweaks || {})) {
+    const tw = w.tweaks || {};
+    for (const [key, value] of Object.entries(tw)) {
       if (allowed.has(key)) card.style.setProperty(key, value);
     }
+    flag("t-bg", tw["--w-bg"] ? "on" : "");
+    flag("t-ink", tw["--w-ink"] ? "on" : "");
+    flag("t-sub", tw["--w-sub"] ? "on" : "");
+    flag("t-ts", tw["--w-title-size"] ? "on" : "");
+    flag("t-rad", tw["--w-radius"] ? "on" : "");
+    flag("t-blur", tw["--w-blur"] ? "on" : "");
+    flag("t-art", tw["--w-art"] ? "on" : "");
     magic = !!w.magic;
     paintMagic();
+    mountSkin(family.id);
     dressMedia(w);
+    renderPanel($("pc-overlay"),activeSkin?{}:pcLayer(family.id,"overlay",media,w.style_opts).layer);
+    applyStyleOpts(w.style_opts || {});
+    if (lastNow) {
+      $("by").textContent = byLine(lastNow);
+      syncSkinText(lastNow);
+    }
+    syncSlotTokens();
+    if (showLyrics && lastNow) {
+      ensureLyrics(lastNow);
+      updateLyricsAt(lastPosMs, lastDurMs);
+    }
 
     // Расписание показа. Пересобираем его на каждой правке настроек, иначе
     // стример ставит «убирать через 15 секунд», плашка прячется, он
@@ -329,7 +405,7 @@ html.preview, html.preview body { width: 100%; height: 100%; }
       const top = bins[0];
       // Обложка вся серая — честно признаём, что цвета нет, и остаётся
       // акцент набора. Выдуманный цвет был бы хуже.
-      if (top.w < 2) return null;
+      if (top.w < 2) return [140,140,140];
       return [top.r / top.w, top.g / top.w, top.b / top.w];
     } catch (e) {
       return null;
@@ -354,7 +430,7 @@ html.preview, html.preview body { width: 100%; height: 100%; }
     }
     const ink = getComputedStyle(card).color.match(/\d+/g) || [255, 255, 255];
     const darkPlate = (+ink[0] + +ink[1] + +ink[2]) / 3 > 128;
-    const sat = Math.max(0.62, Math.min(0.95, s * 1.15));
+    const sat = s === 0 ? 0 : Math.max(0.62, Math.min(0.95, s * 1.15));
     const light = darkPlate ? 0.66 : 0.36;
     return "hsl(" + Math.round(h) + ", " + Math.round(sat * 100) + "%, " + Math.round(light * 100) + "%)";
   }
@@ -367,14 +443,22 @@ html.preview, html.preview body { width: 100%; height: 100%; }
       card.style.setProperty("--w-accent", magicColor);
       card.style.setProperty("--w-glowc", magicColor);
       card.dataset.magic = "on";
+      card.dataset.sample = magicColor;
+      flag("t-accent", "on");
       return;
     }
     card.removeAttribute("data-magic");
+    card.removeAttribute("data-sample");
     card.style.removeProperty("--w-glowc");
     let tweak = null;
     try { tweak = (JSON.parse(applied || "{}").tweaks || {})["--w-accent"]; } catch (e) { tweak = null; }
-    if (tweak) card.style.setProperty("--w-accent", tweak);
-    else card.style.removeProperty("--w-accent");
+    if (tweak) {
+      card.style.setProperty("--w-accent", tweak);
+      flag("t-accent", "on");
+    } else {
+      card.style.removeProperty("--w-accent");
+      flag("t-accent", "");
+    }
   }
 
   // ── свои картинки ──────────────────────────────────────────────────
@@ -421,7 +505,7 @@ html.preview, html.preview body { width: 100%; height: 100%; }
     el._node = node;
     // Файл удалили из папки — убираем пустую рамку, а не показываем
     // значок битой картинки на стриме.
-    node.onerror = () => { el.innerHTML = ""; el._node = null; el.classList.remove("on"); };
+    node.onerror = () => { if(el._node!==node)return; el.innerHTML = ""; el._node = null; el.classList.remove("on"); };
     // Пропорции известны только после загрузки — тогда и раскладываем.
     node.onload = () => relayout(el);
     node.onloadedmetadata = () => relayout(el);
@@ -450,7 +534,9 @@ html.preview, html.preview body { width: 100%; height: 100%; }
   }
 
   function dressMedia(w) {
-    const m = w.media || {};
+    const raw=w.media||{};
+    const layer=activeSkin ? {} : pcLayer(card.dataset.family,"bg",raw,w.style_opts).layer;
+    const m=Object.assign({},raw,layer,{bg:layer.hidden?"":layer.bg||""});
     motionOn = w.motion !== false;
     card.style.setProperty("--m-dim", (Math.min(90, Math.max(0, Number(m.bg_dim) || 0)) / 100).toFixed(2));
     const blur = Math.min(20, Math.max(0, Number(m.bg_blur) || 0));
@@ -470,8 +556,11 @@ html.preview, html.preview body { width: 100%; height: 100%; }
 
     // Акцент входит в подпись: встроенные анимации берут его цвет.
     const accent = getComputedStyle(card).getPropertyValue("--w-accent").trim();
-    media = m;
-    const sig = [m.bg, m.cover, m.fallback, m.sticker, motionOn, accent].join("|");
+    const coverChanged = media.cover !== raw.cover || media.fallback !== raw.fallback;
+    media = raw;
+    const fill=layer.hidden?"":layer.color||"";
+    $("mbg").style.backgroundColor=fill;
+    const sig = [activeSkin,fill,m.bg, m.cover, m.fallback, m.sticker, motionOn, accent].join("|");
     if (sig === mediaSig) {
       // Картинки те же, сдвинули или повернули — только переставляем,
       // не перезапуская ролик с начала.
@@ -482,15 +571,15 @@ html.preview, html.preview body { width: 100%; height: 100%; }
     }
     mediaSig = sig;
     const bg = $("mbg");
-    flag("mbg", m.bg ? "on" : "");
+    flag("mbg", !activeSkin && (fill||m.bg) ? "on" : "");
     // Сначала «on» — у скрытого места нет размера, и разложить картинку
     // было бы не по чему.
     bg.classList.toggle("on", !!m.bg);
-    bg.classList.toggle("on", mediaInto(bg, m.bg || "", m.bg_t, "cover", bgExtra));
+    bg.classList.toggle("on", mediaInto(bg, activeSkin ? "" : m.bg || "", m.bg_t, "cover", bgExtra)||!!fill);
     st.classList.toggle("on", !!m.sticker);
     st.classList.toggle("on", mediaInto(st, m.sticker || "", m.sticker_t, "contain"));
     // Обложку перерисовываем: могла появиться или исчезнуть её замена.
-    if (shownTrack !== null) cover(lastCoverUrl);
+    if (coverChanged && shownTrack !== null) cover(lastCoverUrl);
   }
 
   let lastOwnCover = "";
@@ -505,7 +594,22 @@ html.preview, html.preview body { width: 100%; height: 100%; }
     card.dataset.cover = why;
     lastOwnCover = ref;
     if (!mediaInto(art, ref, ref === media.cover ? media.cover_t : media.fallback_t, "cover")) art.innerHTML = NOTE;
+    const ownImg = art.querySelector("img");
+    const sample = ownImg || art.querySelector("video");
+    if (sample) {
+      const update = () => {
+        if (!art.contains(sample)) return;
+        const rgb=pickColor(sample);
+        magicColor=rgb ? tune(rgb) : null;
+        paintMagic();
+        syncSlotTokens();
+      };
+      sample.addEventListener(ownImg?"load":"loadeddata",update,{once:true});
+      if (ownImg ? ownImg.naturalWidth : sample.readyState>=2) update();
+    }
+    syncSkinCover(ownImg ? ownImg.src : "");
     paintMagic();
+    syncSlotTokens();
   }
 
   // cover ставит обложку в плашку и в размытую подложку и считает цвет.
@@ -515,33 +619,42 @@ html.preview, html.preview body { width: 100%; height: 100%; }
     const aura = $("aura").firstChild;
     if (art._fx) { art._fx.stop(); art._fx = null; }
     magicColor = null;
+    paintMagic(); syncSlotTokens();
     if (media.cover) { ownCover(media.cover, "own"); return; }
     if (!url) {
       if (media.fallback) { ownCover(media.fallback, "own"); return; }
       art.innerHTML = NOTE;
       aura.style.backgroundImage = "";
       card.dataset.cover = "none";
+      syncSkinCover("");
       paintMagic();
+      syncSlotTokens();
       return;
     }
     const src = coverSrc(url);
     art.innerHTML = `<img src="${esc(src)}" alt="">`;
     card.dataset.cover = "yes";
+    syncSkinCover(src);
     const img = art.querySelector("img");
     // Обложка не пришла — ставим ноту, а не значок битой картинки.
     img.onerror = () => {
+      if (!art.contains(img)) return;
+      paintMagic(); syncSlotTokens();
       // Страховочная картинка — ровно для этого случая.
       if (media.fallback) { ownCover(media.fallback, "own"); return; }
       art.innerHTML = NOTE;
       aura.style.backgroundImage = "";
       card.dataset.cover = "none";
+      syncSkinCover("");
     };
     img.onload = () => {
+      if (!art.contains(img)) return;
       aura.style.backgroundImage = "url(\"" + src.replace(/"/g, "%22") + "\")";
       pixelCopy(img);
       const rgb = pickColor(img);
       magicColor = rgb ? tune(rgb) : null;
       paintMagic();
+      syncSlotTokens();
     };
   }
 
@@ -601,7 +714,16 @@ html.preview, html.preview body { width: 100%; height: 100%; }
   // 240 мс, у полосы — 130. Держать это расписание вторым списком в коде
   // значило бы однажды разъехаться с ним.
   function swapTrack(fill) {
-    clearTimeout(swapTimer);
+    // При быстром пролистывании треков (пока предыдущая смена ещё не доехала)
+    // не сбрасываем анимацию заново — сразу подставляем актуальный трек!
+    if (swapTimer) {
+      clearTimeout(swapTimer);
+      swapTimer = null;
+      card.classList.remove("swap-out");
+      fill();
+      play("swap-in");
+      return;
+    }
     if (card.dataset.swap === "none" || matchMedia("(prefers-reduced-motion: reduce)").matches) {
       card.classList.remove("swap-in", "swap-out");
       fill();
@@ -609,8 +731,8 @@ html.preview, html.preview body { width: 100%; height: 100%; }
     }
     const out = card.dataset.swap ? 200 : (parseFloat(getComputedStyle(card).getPropertyValue("--swap-out")) || 150);
     play("swap-out");
-    clearTimeout(swapTimer);
     swapTimer = setTimeout(() => {
+      swapTimer = null;
       fill();
       play("swap-in");
     }, out);
@@ -687,7 +809,7 @@ html.preview, html.preview body { width: 100%; height: 100%; }
 
   function show(now) {
     lastNow = now;
-    const key = now.title + "|" + now.artist + "|" + now.requester;
+    const key = now.title + "|" + now.artist + "|" + now.requester + "|" + now.duration_ms;
     if (key !== shownTrack) {
       const firstTime = shownTrack === null;
       shownTrack = key;
@@ -698,6 +820,8 @@ html.preview, html.preview body { width: 100%; height: 100%; }
         runText($("artist"), now.artist);
         $("by").textContent = byLine(now);
         cover(now.cover_url);
+        syncSkinText(now);
+        if (showLyrics) ensureLyrics(now);
       };
 
       // Плашка уже висела — значит трек просто сменился, заново выезжать
@@ -711,6 +835,9 @@ html.preview, html.preview body { width: 100%; height: 100%; }
         fill();
         schedule(false);
       }
+    } else if ((now.cover_url || "") !== lastCoverUrl) {
+      // Обложка могла доехать вторым кадром после заголовка окна Spotify.
+      cover(now.cover_url);
     }
 
     pause(!!now.paused);
@@ -722,28 +849,38 @@ html.preview, html.preview body { width: 100%; height: 100%; }
     // виджет считает дальше, и через минуту «трек почти кончился».
     clearInterval(progressTimer);
     flag("nolen", now.duration_ms > 0 ? "" : "1");
+    lastDurMs = now.duration_ms || 0;
     if (now.duration_ms > 0) {
-      const started = Date.now() - now.position_ms;
+      const started = Date.now() - (now.position_ms || 0);
       const tick = () => {
-        const at = now.paused ? now.position_ms : Date.now() - started;
-        const done = Math.min(1, at / now.duration_ms);
-        $("bar").style.width = (done * 100) + "%";
+        const at = now.paused ? (now.position_ms || 0) : Date.now() - started;
+        const clamped = Math.max(0, Math.min(at, now.duration_ms));
+        const done = Math.min(1, clamped / now.duration_ms);
+        lastPosMs = clamped;
+        lastProgressPct = done * 100;
+        $("bar").style.width = lastProgressPct.toFixed(2) + "%";
         // Тем же числом живёт тонарм у винила: он ползёт к центру по
         // настоящему прогрессу, а не по отдельному таймеру.
         card.style.setProperty("--progress", done.toFixed(4));
-        $("t-now").textContent = fmt(Math.min(at, now.duration_ms));
+        $("t-now").textContent = fmt(clamped);
         $("t-len").textContent = fmt(now.duration_ms);
+        syncSkinProgress(lastProgressPct, clamped, now.duration_ms);
+        if (showLyrics) updateLyricsAt(clamped, now.duration_ms);
       };
       tick();
-      if (!now.paused) progressTimer = setInterval(tick, 1000);
+      if (!now.paused) progressTimer = setInterval(tick, showLyrics ? 200 : 500);
     } else {
       // Длительность неизвестна (так бывает у заказов с YouTube). Полосу
       // надо обнулить, а не оставлять там, где её бросил прошлый трек:
       // иначе зритель видит «трек почти кончился» в самом его начале.
+      lastPosMs = 0;
+      lastProgressPct = 0;
       $("bar").style.width = "0%";
       card.style.setProperty("--progress", "0");
       $("t-now").textContent = "";
       $("t-len").textContent = "";
+      syncSkinProgress(0, 0, 0);
+      if (showLyrics) updateLyricsAt(0, 0);
     }
   }
 
@@ -754,6 +891,8 @@ html.preview, html.preview body { width: 100%; height: 100%; }
   // мгновение (перемотка, смена устройства) не повод дёргать плашкой.
   function pause(on) {
     flag("paused", on ? "on" : "");
+    slot.dataset.paused = on ? "on" : "";
+    syncSkinPause(on);
     clearTimeout(pauseTimer);
     if (on && plan.onPause) {
       pauseTimer = setTimeout(() => {
@@ -780,7 +919,13 @@ html.preview, html.preview body { width: 100%; height: 100%; }
   }
 
   function fitRuns() {
-    for (const el of [$("title"), $("artist")]) {
+    const list = [$("title"), $("artist")];
+    if (activeSkin && skinEl) {
+      const st = skinEl.querySelector(".skin-title");
+      if (st) list.push(st);
+    }
+    for (const el of list) {
+      if (!el) continue;
       const run = el.firstChild;
       if (!run || !run.classList) continue;
       el.classList.remove("running");
@@ -793,6 +938,406 @@ html.preview, html.preview body { width: 100%; height: 100%; }
         el.classList.add("running");
       }
     }
+  }
+
+  // ── 8 диорам-стилей и субтитры (CC / .LRC) ─────────────────────────
+
+  const SLOT_TOKENS = [
+    "--w-bg", "--w-ink", "--w-sub", "--w-accent", "--w-line", "--w-edge",
+    "--w-blur", "--w-shadow", "--w-title-font", "--w-body-font", "--w-weight",
+    "--w-glow", "--w-stroke", "--w-bar", "--w-panel", "--w-px", "--w-rule",
+    "--w-pen", "--w-mote", "--w-ab1", "--w-ab2", "--w-frame-soft", "--w-frame-glow",
+  ];
+
+  function syncSlotTokens() {
+    const cs = getComputedStyle(card);
+    for (let i = 0; i < SLOT_TOKENS.length; i++) {
+      const k = SLOT_TOKENS[i];
+      const v = cs.getPropertyValue(k).trim();
+      if (v) slot.style.setProperty(k, v);
+      else slot.style.removeProperty(k);
+    }
+  }
+
+  const NOTE_COVER_URI = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">' +
+      '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1e2430"/><stop offset="1" stop-color="#0d1118"/></linearGradient></defs>' +
+      '<rect width="96" height="96" fill="url(#g)"/>' +
+      '<path d="M42 63V33l24-5v29" fill="none" stroke="#c8f751" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '<circle cx="35" cy="64" r="7" fill="#c8f751"/><circle cx="59" cy="59" r="7" fill="#c8f751"/>' +
+    '</svg>'
+  );
+
+  function renderPanel(el,layer) {
+    const ref=layer.hidden?"":layer.bg||"";
+    const blur=layer.bg_blur?"blur("+layer.bg_blur+"px)":"";
+    el.style.setProperty("--m-dim",String((layer.bg_dim||0)/100));
+    const fill=layer.hidden?"":layer.color||"";
+    el.style.backgroundColor=fill;
+    const key=[ref,fill,motionOn,getComputedStyle(card).getPropertyValue("--w-accent")].join("|");
+    if (el._panelKey===key) {retune(el,layer.bg_t,blur);return}
+    el._panelKey=key;
+    el.classList.toggle("on",!!ref);
+    el.classList.toggle("on",mediaInto(el,ref,layer.bg_t,"cover",blur)||!!fill);
+  }
+  function mountSkin(famId) {
+    if(activeSkin!==famId) skinEl.querySelectorAll(".skin-bg-slot").forEach(s=>{if(s._fx)s._fx.stop()});
+    if (!isSkinFamily(famId) || typeof window.widgetSkinHtml !== "function") {
+      activeSkin = "";
+      skinEl.hidden = true;
+      skinEl.innerHTML = "";
+      return;
+    }
+    skinEl.hidden = false;
+    if (activeSkin === famId) return;
+    activeSkin = famId;
+    const now = lastNow || { title: "", artist: "", requester: "", source: "order", paused: false };
+    const remMs = Math.max(0, lastDurMs - lastPosMs);
+    const artSrc = lastSkinCover || NOTE_COVER_URI;
+    skinEl.innerHTML = window.widgetSkinHtml(famId, {
+      uid: "live",
+      title: now.title || "",
+      artist: now.artist || "",
+      by: byLine(now),
+      art: artSrc,
+      pct: lastProgressPct,
+      curTime: lastDurMs > 0 ? fmt(lastPosMs) : "0:00",
+      lenTime: lastDurMs > 0 ? fmt(lastDurMs) : "0:00",
+      remTime: lastDurMs > 0 ? ("-" + fmt(remMs)) : "-0:00",
+      paused: !!now.paused,
+      own: now.source === "own",
+    });
+    syncSkinCover(lastSkinCover);
+    lyrLastIdx = -999;
+    requestAnimationFrame(fitRuns);
+    if (showLyrics) updateLyricsAt(lastPosMs, lastDurMs);
+  }
+
+  const STYLE_OPT_ATTRS = [
+    ["bg_panel", "opt-bg-panel"],
+    ["show_controls", "opt-show-controls"],
+    ["show_fx", "opt-show-fx"],
+    ["show_hotbar", "opt-show-hotbar"],
+    ["show_nametag", "opt-show-nametag"],
+    ["show_viz", "opt-show-viz"],
+    ["show_menubar", "opt-show-menubar"],
+    ["show_rings", "opt-show-rings"],
+    ["show_stamp", "opt-show-stamp"],
+    ["show_antennas", "opt-show-antennas"],
+    ["show_sidepanel", "opt-show-sidepanel"],
+  ];
+
+  function applyStyleOpts(opts) {
+    const o = opts || {};
+    for (let i = 0; i < STYLE_OPT_ATTRS.length; i++) {
+      const k = STYLE_OPT_ATTRS[i][0];
+      const attr = STYLE_OPT_ATTRS[i][1];
+      if (k === "bg_panel") {
+        flag(attr, o[k] === "off" ? "off" : o[k] === "text" ? "text" : "");
+      } else {
+        flag(attr, o[k] === "off" ? "off" : "");
+      }
+    }
+    if (activeSkin && skinEl) {
+      const custom = (o.custom_label || "").trim();
+      const labels = skinEl.querySelectorAll(".skin-custom-label");
+      for (let i = 0; i < labels.length; i++) {
+        const def = labels[i].getAttribute("data-default") || "";
+        labels[i].textContent = custom || def;
+      }
+      const backTxt = (o.back_text || "").trim();
+      const backTxtEl = skinEl.querySelector(".skin-back-text");
+      if (backTxtEl) backTxtEl.textContent = backTxt || (activeSkin === "snow_iphone" ? "❄ 23:59" : "♫ LIVE");
+
+      for(const slot of skinEl.querySelectorAll(".skin-bg-slot")){
+        slot.parentElement.style.isolation="isolate";
+        if(getComputedStyle(slot.parentElement).position==="static")slot.parentElement.style.position="relative";
+        const {layer}=pcLayer(activeSkin,slot.dataset.bgSlot,media||{},o);
+        renderPanel(slot,layer);
+      }
+    }
+  }
+
+  function syncSkinText(now) {
+    if (!activeSkin || !now) return;
+    const titleEl = skinEl.querySelector(".skin-title");
+    if (titleEl) {
+      titleEl.innerHTML = '<span class="run"></span>';
+      titleEl.firstChild.textContent = now.title || "";
+    }
+    const artEl = skinEl.querySelector(".skin-artist");
+    if (artEl) artEl.textContent = now.artist || "";
+    const byEl = skinEl.querySelector(".skin-by");
+    if (byEl) {
+      const txt = byLine(now);
+      if (activeSkin === "ios_glass") byEl.textContent = "◉ " + txt;
+      else if (activeSkin === "snow_iphone") byEl.textContent = "❄ " + txt;
+      else if (activeSkin === "mc_hud") byEl.textContent = "<" + txt + ">";
+      else byEl.textContent = txt;
+    }
+    const modeEl = skinEl.querySelector(".skin-mode");
+    if (modeEl) modeEl.textContent = now.source === "own" ? "OWN" : "LIVE";
+    requestAnimationFrame(fitRuns);
+  }
+
+  function syncSkinCover(src) {
+    lastSkinCover = src || "";
+    if (!activeSkin) return;
+    const eff = lastSkinCover || NOTE_COVER_URI;
+    const els = skinEl.querySelectorAll(".skin-cover");
+    for (let i = 0; i < els.length; i++) {
+      const el = els[i];
+      if (el.tagName && el.tagName.toLowerCase() === "image") {
+        el.setAttribute("href", eff);
+        try { el.setAttributeNS("http://www.w3.org/1999/xlink", "href", eff); } catch (e) {}
+      } else {
+        el.onerror = function () {
+          if (el.src !== NOTE_COVER_URI) el.src = NOTE_COVER_URI;
+        };
+        el.src = eff;
+      }
+    }
+  }
+
+  function syncSkinPause(on) {
+    if (!activeSkin) return;
+    const st = skinEl.querySelector(".skin-status");
+    if (!st) return;
+    if (activeSkin === "wmp_classic") st.textContent = on ? "Paused" : "Playing";
+    else if (activeSkin === "glitch_ny") st.textContent = on ? "signal lost" : "new year on air";
+    else if (activeSkin === "crt_holiday") st.textContent = on ? "II PAUSE" : "▶ PLAY";
+  }
+
+  function syncSkinProgress(pct, curMs, durMs) {
+    if (!activeSkin) return;
+    const p = Math.max(0, Math.min(100, pct));
+    const fills = skinEl.querySelectorAll(".prog-fill");
+    for (let i = 0; i < fills.length; i++) fills[i].style.width = p.toFixed(2) + "%";
+    const dots = skinEl.querySelectorAll(".prog-dot");
+    for (let i = 0; i < dots.length; i++) {
+      const dp = dots[i].classList.contains("wmp-thumb") ? Math.max(2, Math.min(95, p)) : p;
+      dots[i].style.left = dp.toFixed(2) + "%";
+    }
+    const tcur = durMs > 0 ? fmt(curMs) : "";
+    const tlen = durMs > 0 ? fmt(durMs) : "";
+    const trem = durMs > 0 ? ("-" + fmt(Math.max(0, durMs - curMs))) : "";
+    const cEls = skinEl.querySelectorAll(".skin-tcur");
+    for (let i = 0; i < cEls.length; i++) cEls[i].textContent = tcur;
+    const lEls = skinEl.querySelectorAll(".skin-tlen");
+    for (let i = 0; i < lEls.length; i++) lEls[i].textContent = tlen;
+    const rEls = skinEl.querySelectorAll(".skin-trem");
+    for (let i = 0; i < rEls.length; i++) rEls[i].textContent = trem;
+    const lvl = skinEl.querySelector(".skin-lvl");
+    if (lvl) lvl.textContent = "Lv." + Math.round(p);
+    if (activeSkin === "mc_hud") {
+      const activeSlot = Math.min(8, Math.floor((p / 100) * 9));
+      const slots = skinEl.querySelectorAll(".mc-slot");
+      for (let i = 0; i < slots.length; i++) {
+        slots[i].classList.toggle("is-active", i === activeSlot);
+      }
+    } else if (activeSkin === "astrolabe") {
+      const r = 68;
+      const circ = 2 * Math.PI * r;
+      const arc = skinEl.querySelector(".as-prog-arc");
+      if (arc) arc.setAttribute("stroke-dashoffset", (circ * (1 - p / 100)).toFixed(1));
+      const rad = (-90 + p * 3.6) * Math.PI / 180;
+      const px = (86 + r * Math.cos(rad)).toFixed(1);
+      const py = (86 + r * Math.sin(rad)).toFixed(1);
+      const pl = skinEl.querySelector(".as-planet");
+      const sn = skinEl.querySelector(".as-planet-sonar");
+      if (pl) { pl.setAttribute("cx", px); pl.setAttribute("cy", py); }
+      if (sn) { sn.setAttribute("cx", px); sn.setAttribute("cy", py); }
+    }
+  }
+
+  function parseLrcText(raw) {
+    const out = [];
+    if (!raw) return out;
+    const rows = String(raw).split(/\r?\n/);
+    const re = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const times = [];
+      let m;
+      re.lastIndex = 0;
+      while ((m = re.exec(row)) !== null) {
+        const min = parseInt(m[1], 10) || 0;
+        const sec = parseInt(m[2], 10) || 0;
+        let ms = 0;
+        if (m[3]) {
+          ms = m[3].length === 1 ? parseInt(m[3], 10) * 100
+             : m[3].length === 2 ? parseInt(m[3], 10) * 10
+             : parseInt(m[3], 10);
+        }
+        times.push(min * 60 + sec + ms / 1000);
+      }
+      if (!times.length) continue;
+      const text = row.replace(re, "").replace(/<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/g, "").trim();
+      for (let j = 0; j < times.length; j++) {
+        out.push({ t: times[j], text: text || "♪" });
+      }
+    }
+    out.sort(function (a, b) { return a.t - b.t; });
+    return out;
+  }
+
+  function parsePlainToTimed(plain, durSec) {
+    const raw = String(plain || "").split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
+    if (!raw.length) return [];
+    const total = durSec > 10 ? durSec : Math.max(60, raw.length * 4);
+    const start = Math.min(8, total * 0.05);
+    const span = Math.max(10, total - start - 6);
+    const step = span / raw.length;
+    return raw.map(function (text, i) { return { t: start + i * step, text: text }; });
+  }
+
+  const DEMO_LRC_LINES = [
+    { t: 0, text: "♪ [Вступление · живой ритм]" },
+    { t: 12, text: "Огни ночного города скользят по мокрым стёклам" },
+    { t: 22, text: "И музыка ведёт вперёд сквозь тишину эфира" },
+    { t: 34, text: "Каждая строка попадает ровно в такт мелодии" },
+    { t: 46, text: "Длинный припев полностью виден благодаря переносу строк" },
+    { t: 60, text: "Синхронизация субтитров держит ритм до самого финала" },
+    { t: 90, text: "Огни ночного города скользят по мокрым стёклам" },
+    { t: 120, text: "И музыка ведёт вперёд сквозь тишину эфира" },
+    { t: 145, text: "Каждая строка попадает ровно в такт мелодии" },
+    { t: 165, text: "Длинный припев полностью виден благодаря переносу строк" },
+    { t: 195, text: "Синхронизация субтитров держит ритм до самого финала" },
+    { t: 230, text: "♪ [Финальный аккорд · затухание]" },
+  ];
+
+  function ensureLyrics(now) {
+    if (!now || !now.title) return;
+    const key = (now.artist || "") + "|" + (now.title || "") + "|" + Math.round((now.duration_ms || 0) / 1000);
+    if (key === lyrTrackKey) return;
+    cancelLyrics();
+    lyrController = new AbortController();
+    const signal = lyrController.signal;
+    lyrTrackKey = key;
+    lyrLastIdx = -999;
+    lyrLines = [];
+    clearTimeout(lyrFetchTimer);
+
+    const seq = ++lyrFetchSeq;
+    const durSec = Math.round((now.duration_ms || 0) / 1000);
+    const q = "/lyrics?artist=" + encodeURIComponent(now.artist || "") +
+      "&title=" + encodeURIComponent(now.title || "") +
+      (durSec > 0 ? "&duration=" + durSec : "");
+
+    // В предпросмотре/демо сразу показываем образец, а если lrclib ответит — заменим живым .LRC.
+    if (preview || demo) {
+      lyrLines = DEMO_LRC_LINES;
+      updateLyricsAt(lastPosMs, lastDurMs);
+    } else {
+      updateLyricsAt(lastPosMs, lastDurMs);
+    }
+
+    async function loadLyrics(attempt) {
+      if (seq !== lyrFetchSeq || signal.aborted) return;
+      try {
+        const response = await fetch(q, { signal, cache: "no-store" });
+        if (!response.ok) throw new Error("lyrics unavailable");
+        const data = await response.json();
+        if (seq !== lyrFetchSeq || !data.found) return;
+        let parsed = parseLrcText(data.syncedLyrics);
+        if (!parsed.length && data.plainLyrics) parsed = parsePlainToTimed(data.plainLyrics, durSec);
+        if (parsed.length) {
+          lyrLines = parsed;
+          lyrLastIdx = -999;
+          updateLyricsAt(lastPosMs, lastDurMs);
+        }
+      } catch {
+        if (seq === lyrFetchSeq && !signal.aborted && attempt < 2)
+          lyrFetchTimer = setTimeout(() => loadLyrics(attempt + 1), attempt ? 15000 : 4000);
+      }
+    }
+    lyrFetchTimer = setTimeout(() => loadLyrics(0), preview || demo ? 50 : 350);
+  }
+
+  function resolveSyncedLyric(lines, curSec, durSec) {
+    if (!lines || !lines.length) {
+      return { idx: -1, curText: "♪ …", nextText: "", linePct: 0, ts: "0:00", hasLines: false };
+    }
+    const t = curSec + (lyricsOffsetMs / 1000);
+    let idx = -1;
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].t <= t + 0.05) idx = i;
+      else break;
+    }
+    if (idx < 0) {
+      const first = lines[0];
+      return { idx: -1, curText: "♪ …", nextText: first ? first.text : "", linePct: 0, ts: "0:00", hasLines: true };
+    }
+    const cur = lines[idx];
+    const next = lines[idx + 1] || null;
+    const endT = next ? next.t : Math.max(cur.t + 6, durSec || (cur.t + 8));
+    const span = Math.max(0.5, endT - cur.t);
+    const linePct = Math.max(0, Math.min(100, ((t - cur.t) / span) * 100));
+    const s = Math.max(0, Math.floor(cur.t));
+    const ts = Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+    return { idx: idx, curText: cur.text, nextText: next ? next.text : "", linePct: linePct, ts: ts, hasLines: true };
+  }
+
+  function panLyricTrack(curEl, track, linePct) {
+    if (!curEl || !track) return;
+    curEl.classList.remove("pan-r", "pan-lr", "pan-l");
+    if (lyricsWrap) {
+      track.style.transform = "translateX(0px)";
+      return;
+    }
+    const vpW = curEl.clientWidth;
+    const trW = track.scrollWidth;
+    if (vpW <= 0 || trW <= vpW + 2) {
+      track.style.transform = "translateX(0px)";
+      return;
+    }
+    const maxShift = Math.max(0, trW - vpW);
+    const t = Math.max(0, Math.min(1, (linePct - 15) / 70));
+    const shift = maxShift * t;
+    const panLeft = shift > 3;
+    const panRight = shift < maxShift - 3;
+    if (panLeft && panRight) curEl.classList.add("pan-lr");
+    else if (panLeft) curEl.classList.add("pan-l");
+    else if (panRight) curEl.classList.add("pan-r");
+    track.style.transform = "translateX(" + (-shift.toFixed(1)) + "px)";
+  }
+
+  function updateLyricsAt(posMs, durMs) {
+    const box = activeSkin ? skinEl.querySelector(".lyr-box") : lyrBox;
+    if (!box) return;
+    const lyr = resolveSyncedLyric(lyrLines, (posMs || 0) / 1000, (durMs || 0) / 1000);
+    const fam = card.dataset.family || "efir";
+    const lineEl = box.querySelector(".lyr-line");
+    const trackEl = box.querySelector(".lyr-track");
+    const curEl = box.querySelector(".lyr-cur");
+    const nextEl = box.querySelector(".lyr-next");
+    const tsEl = box.querySelector(".lyr-ts");
+    const barEl = box.querySelector(".lyr-bar-fill");
+
+    if (lineEl && lineEl.textContent !== lyr.curText) lineEl.textContent = lyr.curText;
+    if (nextEl && nextEl.textContent !== lyr.nextText) nextEl.textContent = lyr.nextText;
+    if (tsEl) {
+      let badge = "";
+      if (fam === "terminal") badge = "[" + lyr.ts + "] ";
+      else if (fam === "tape") badge = "A·" + lyr.ts;
+      else if (fam === "ticker") badge = "CC";
+      else if (fam === "cyber") badge = "[" + lyr.ts + "]";
+      else if (fam === "wmp_classic" || fam === "crt_holiday") badge = "[CC]";
+      else if (fam === "filmstrip") badge = "CC";
+      else if (fam === "ios_glass" || fam === "mc_hud") badge = "♪";
+      else if (fam === "astrolabe") badge = "✦";
+      else if (fam === "glitch_ny") badge = ">";
+      else if (fam === "snow_iphone") badge = "❄";
+      if (badge && tsEl.textContent !== badge) tsEl.textContent = badge;
+    }
+    if (barEl) barEl.style.width = lyr.linePct.toFixed(1) + "%";
+    if (lyr.idx !== lyrLastIdx) {
+      lyrLastIdx = lyr.idx;
+      box.classList.remove("lyr-tick");
+      void box.offsetWidth;
+      box.classList.add("lyr-tick");
+    }
+    panLyricTrack(curEl, trackEl, lyr.linePct);
   }
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitRuns);
   // fonts.ready иногда срабатывает раньше, чем шрифт плашки вообще начал
@@ -829,6 +1374,8 @@ html.preview, html.preview body { width: 100%; height: 100%; }
 
   // stop — музыка кончилась совсем: убираем плашку и забываем расписание.
   function stop() {
+    if (lyrTrackKey) cancelLyrics();
+    lastNow = null;
     clearInterval(progressTimer);
     clearInterval(everyTimer);
     clearTimeout(pauseTimer);
@@ -866,8 +1413,9 @@ html.preview, html.preview body { width: 100%; height: 100%; }
       card, slot,
       // Места своих картинок — панель таскает картинку прямо в кадре и
       // пересчитывает сдвиг в проценты места.
+      panel: id=>id==="bg"?$("mbg"):id==="overlay"?$("pc-overlay"):skinEl.querySelector('[data-bg-slot="'+id+'"]'),
       places: { bg: $("mbg"), cover: $("art"), fallback: $("art"), sticker: $("sticker") },
-      dress: (w) => { applied = ""; dress(w); },
+      dress,
       track: (now) => show(now),
       // Смена трека с настоящей двухфазной анимацией, как на стриме.
       next: (now) => { shownTrack = "—"; show(now); },
@@ -880,7 +1428,7 @@ html.preview, html.preview body { width: 100%; height: 100%; }
       fit: fitRuns,
     };
     window.dispatchEvent(new Event("wx-ready"));
-    if (window.parent && window.parent !== window && window.parent.wxReady) window.parent.wxReady();
+    if (!params.has("sample") && window.parent && window.parent !== window && window.parent.wxReady) window.parent.wxReady();
     return;
   }
 

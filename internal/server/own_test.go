@@ -178,6 +178,7 @@ func TestOwnMusicSurvivesSpotifyRefusal(t *testing.T) {
 		w.Header().Set("Retry-After", "16000")
 		w.WriteHeader(http.StatusTooManyRequests)
 	})
+	srv.panelTrack = noMediaPanel
 	srv.localTrack = func() (spotifyapp.Track, spotifyapp.Status) {
 		return spotifyapp.Track{Artist: "Hayd", Title: "Closure"}, spotifyapp.Playing
 	}
@@ -221,6 +222,7 @@ func TestSameTrackDoesNotAskSpotifyAgain(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+	srv.panelTrack = noMediaPanel
 	srv.localTrack = func() (spotifyapp.Track, spotifyapp.Status) {
 		return spotifyapp.Track{Artist: "Hayd", Title: "Closure"}, spotifyapp.Playing
 	}
@@ -405,6 +407,7 @@ func TestSilentPanelFallsBackToWindowTitle(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	srv.panelTrack = noMediaPanel
+	srv.panelTrack = noMediaPanel
 	srv.localTrack = func() (spotifyapp.Track, spotifyapp.Status) {
 		return spotifyapp.Track{Artist: "Hayd", Title: "Closure"}, spotifyapp.Playing
 	}
@@ -414,5 +417,28 @@ func TestSilentPanelFallsBackToWindowTitle(t *testing.T) {
 	now := srv.state.Snapshot().Now
 	if now == nil || now.Title != "Closure" {
 		t.Fatalf("запасной путь не сработал: %+v", now)
+	}
+}
+
+func TestExternalPausedSeek(t *testing.T) {
+	srv, _ := newTestServer(t, nil, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	srv.cfg.Update(func(c *config.Config) { c.Widget.ShowArt = false; c.Widget.Magic = false })
+	sample, _, _ := panelPlaying(smtc.StatusPlaying)()
+	srv.panelTrack = func() (smtc.Now, bool, error) { return sample, true, nil }
+	w := &ownWatch{}
+	srv.pollOwn(context.Background(), w)
+	sample.Status = smtc.StatusPaused
+	for _, ms := range []int{43000, 43250, 100000, 0, 500} {
+		sample.PositionMs = ms
+		srv.pollOwn(context.Background(), w)
+		n := srv.state.Snapshot().Now
+		if n == nil || !n.Paused || n.PositionMs != ms {
+			t.Fatalf("want %d got %+v", ms, n)
+		}
+	}
+	sample.Status = smtc.StatusPlaying
+	srv.pollOwn(context.Background(), w)
+	if srv.state.Snapshot().Now.Paused {
+		t.Fatal("resume")
 	}
 }

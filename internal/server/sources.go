@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"regexp"
 	"strings"
+	"time"
 
 	"songrequest/internal/i18n"
 	"songrequest/internal/links"
@@ -82,12 +84,18 @@ func (s *Server) fallbackChain(raw string, req match.Request, link linkResult, w
 		chain = append(chain, sourceLink{
 			name: "ссылка на ролик",
 			via:  viaLink,
-			take: func(context.Context) *queue.Item { return &ready },
+			take: func(ctx context.Context) *queue.Item {
+				// oEmbed не сообщает длительность и не отличает эфир от записи.
+				if ready.DurationMs <= 0 && youtube.IsLink(ready.URI) {
+					return s.lookupTrack(ctx, ready.URI)
+				}
+				return &ready
+			},
 		})
 	}
 
 	// 2. Поиск на YouTube по тексту заказа.
-	if query := strings.TrimSpace(req.Clean); query != "" {
+	if query := strings.TrimSpace(req.Clean); query != "" && link.YouTube == nil {
 		chain = append(chain, sourceLink{
 			name: "поиск на YouTube",
 			via:  why,
@@ -223,6 +231,12 @@ func fromYouTube(track *youtube.Track, s *Server) *queue.Item {
 // Второй раз подряд спасать один и тот же заказ приложение не будет: если и
 // запасной источник молчит, дело не в источнике.
 func (s *Server) rescue(ctx context.Context, item queue.Item) (queue.Item, bool) {
+	if item.Provider == "youtube" && youtube.IsLink(item.URI) {
+		if item.Via == viaRescueYT || item.Via == viaRescueAlt {
+			return queue.Item{}, false
+		}
+		return s.spotifyForVideo(ctx, item)
+	}
 	if s.youtube == nil || s.ytTools == nil || !s.ytTools.Ready() {
 		return queue.Item{}, false
 	}
@@ -284,5 +298,67 @@ func (s *Server) rescue(ctx context.Context, item queue.Item) (queue.Item, bool)
 		"было", item.Artist+" — "+item.Title, "откуда_было", item.Provider,
 		"стало", next.Artist+" — "+next.Title, "почему", next.Via)
 	s.state.Notify("info", i18n.F("«%s» не заиграл там, где мы его нашли — играю с YouTube (%s).", item.Title, i18n.T(next.Via)))
+	return next, true
+}
+
+var videoSuffix = regexp.MustCompile(`(?i)\s*[\[(](?:(?:official|официальный)\s+)?(?:music video|video|audio|lyric video|lyrics|клип|видео|аудио)[\])]\s*$`)
+
+func videoQuery(artist, title string) string {
+	title = strings.TrimSpace(videoSuffix.ReplaceAllString(title, ""))
+	if title == "" {
+		return ""
+	}
+	if match.Parse(title).HasParts() {
+		return title
+	}
+	artist = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(artist), " - Topic"))
+	if artist == "" {
+		return title
+	}
+	return artist + " - " + title
+}
+
+// Сохраняем исходный заказ и не меняем версию песни ради похожего результата.
+func (s *Server) spotifyForVideo(ctx context.Context, item queue.Item) (queue.Item, bool) {
+	if s.spotify == nil || ctx.Err() != nil {
+		return queue.Item{}, false
+	}
+	req := match.Parse(videoQuery(item.Artist, item.Title))
+	if !req.HasParts() {
+		return queue.Item{}, false
+	}
+	cfg := s.cfg.Get()
+	opts := matchOptionsFromConfig(cfg)
+	opts.WantMs = item.DurationMs
+	if me := s.spotify.Account(); me != nil {
+		opts.Market = me.Country
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	res, err := match.Find(ctx, s.spotify, req, opts)
+	if err != nil || !res.Found || res.Uncertain || res.Score.Title < 0.92 || res.Score.Artist < 0.9 || res.Score.Version < 0.99 {
+		return queue.Item{}, false
+	}
+	tr := res.Track
+	if tr.URI == "" || tr.DurationMs <= 0 {
+		return queue.Item{}, false
+	}
+	if item.DurationMs > 0 && (tr.DurationMs > item.DurationMs+8000 || tr.DurationMs < item.DurationMs-8000) {
+		return queue.Item{}, false
+	}
+	next := item
+	next.Provider, next.TrackID, next.URI = "spotify", tr.ID, tr.URI
+	next.Title, next.Artist, next.CoverURL, next.DurationMs = tr.Title, firstArtist(tr.Artists), tr.CoverURL, tr.DurationMs
+	next.Uncertain = false
+	next.Via = "YouTube → Spotify"
+	if notMusic(next, cfg) != "" || cfg.MaxTrackSeconds > 0 && next.DurationMs > cfg.MaxTrackSeconds*1000 {
+		return queue.Item{}, false
+	}
+	if s.queue != nil {
+		list, e := s.queue.List()
+		if e != nil || s.alreadyQueued(next, list) {
+			return queue.Item{}, false
+		}
+	}
 	return next, true
 }

@@ -88,5 +88,5 @@ func (s *Server) applyYouTubeSettings() {
 		return
 	}
 	cfg := s.cfg.Get()
-	s.youtube.SetOptions(cfg.AudioDevice, cfg.YouTubeBrowser, cfg.YouTubeVolume)
+	s.youtube.SetOptions(cfg.AudioDevice, cfg.YouTubeVolume)
 }

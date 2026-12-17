@@ -339,7 +339,10 @@ func (q *Queue) Remove(id int64) error {
 
 // Clear очищает очередь и возвращает то, что в ней было, — чтобы вызывающий
 // код мог вернуть за эти заказы баллы.
-func (q *Queue) Clear() ([]Item, error) {
+func (q *Queue) Clear() ([]Item, error) { return q.ClearWithRefunds(false) }
+
+// ClearWithRefunds сохраняет обязательства по возврату в той же транзакции.
+func (q *Queue) ClearWithRefunds(refund bool) ([]Item, error) {
 	// Одной сделкой: между «посмотреть» и «удалить» плеер успевал забрать
 	// заказ через Next(), и тот отыгрывал уже после очистки — бесплатно и
 	// без всякой возможности его остановить.
@@ -352,6 +355,15 @@ func (q *Queue) Clear() ([]Item, error) {
 	items, err := readQueue(tx)
 	if err != nil {
 		return nil, err
+	}
+	if refund {
+		for _, it := range items {
+			if it.CanRefund() {
+				if _, err := tx.Exec(saveRefund, it.RedemptionID, it.RewardID, it.Requester); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	if _, err := tx.Exec(`DELETE FROM queue`); err != nil {
 		return nil, err

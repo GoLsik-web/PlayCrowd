@@ -15,9 +15,9 @@
 (async function () { try {
   await document.fonts.load("600 42px Unbounded");
   await document.fonts.load("500 14px Manrope");
-  const FPS = 50, END = 2.56;
+  const FPS = 50, END = 2.98;
   const c = document.getElementById("c"), ctx = c.getContext("2d");
-  const v = Splash.variants.find((x) => x.id === "vinyl");
+  const v = Splash.variants.find((x) => x.id === "hybrid");
   const lines = [];
   for (let i = 0; i * (1 / FPS) <= END; i++) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);

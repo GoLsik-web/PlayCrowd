@@ -92,23 +92,18 @@ func (s *Server) fromLink(ctx context.Context, text string) (linkResult, bool) {
 			track *youtube.Track
 			err   error = errs.New(errs.YouTubeNoTool, "запасной проигрыватель ещё не готов")
 		)
-		if s.youtube != nil && s.ytTools.Ready() {
-			track, err = s.youtube.Lookup(ctx, link.URL)
-		}
-		// yt-dlp не смог (нет его, или YouTube требует «не бот») — узнаём хотя
-		// бы название через открытый сервис YouTube и ищем трек в Spotify.
-		// Только для YouTube: у VK такого сервиса нет.
-		if err != nil && link.Kind == links.YouTube {
+		if link.Kind == links.YouTube {
 			lookup := youtube.OEmbed
 			if s.oembed != nil {
 				lookup = s.oembed
 			}
-			if alt, altErr := lookup(ctx, link.URL); altErr == nil {
-				s.log.Info("название ролика взял через oEmbed — yt-dlp не смог",
-					"ссылка", link.URL, "ошибка_ytdlp", err)
+			if alt, e := lookup(ctx, link.URL); e == nil && alt != nil && strings.TrimSpace(alt.Title) != "" {
 				track, err = alt, nil
-				track.ID = link.ID
+				track.ID, track.URL = link.ID, link.URL
 			}
+		}
+		if err != nil && s.youtube != nil && s.ytTools != nil && s.ytTools.Ready() {
+			track, err = s.youtube.Lookup(ctx, link.URL)
 		}
 		if err != nil {
 			s.log.Info("не разобрал ссылку", "ссылка", link.URL, "ошибка", err)
@@ -128,7 +123,7 @@ func (s *Server) fromLink(ctx context.Context, text string) (linkResult, bool) {
 		// Сначала попробуем найти то же самое в Spotify: играть оттуда
 		// лучше — не нужен отдельный проигрыватель и звук не расходится.
 		return linkResult{
-			Query:  track.Artist + " - " + track.Title,
+			Query:  videoQuery(track.Artist, track.Title),
 			WantMs: track.DurationMs,
 			YouTube: &queue.Item{
 				Provider:   "youtube",

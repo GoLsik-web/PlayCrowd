@@ -350,6 +350,7 @@ func (s *Server) handleRedemptionAction(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	s.finishRefund(id)
 	s.state.SetRedemptionStatus(id, status)
 	if status == app.OrderRefunded {
 		s.state.Notify("info", i18n.T("Баллы за заказ возвращены"))

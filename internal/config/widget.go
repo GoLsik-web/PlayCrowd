@@ -1,6 +1,9 @@
 package config
 
-import "strings"
+import (
+	"maps"
+	"strings"
+)
 
 // Настройки виджета.
 //
@@ -127,10 +130,25 @@ type Widget struct {
 	// замершей полосой в кадре выглядит как зависший виджет.
 	HideOnPause bool `json:"hide_on_pause"`
 
+	// ShowLyrics — синхронизированные субтитры (текст песни из .LRC).
+	ShowLyrics bool `json:"show_lyrics"`
+	// LyricsWrap — переносить длинные строки субтитров целиком без обрезки.
+	LyricsWrap bool `json:"lyrics_wrap"`
+	// LyricsFontScale — независимый размер шрифта субтитров в процентах (85…220).
+	LyricsFontScale int `json:"lyrics_font_scale"`
+	// LyricsBoxScale — независимая ширина окна субтитров в процентах (85…180).
+	LyricsBoxScale int `json:"lyrics_box_scale"`
+	// LyricsOffsetMs — сдвиг тайминга .LRC в миллисекундах (-3000…+3000).
+	LyricsOffsetMs int `json:"lyrics_offset_ms"`
+
 	// Tweaks — ручная правка поверх набора: значения токенов оформления.
 	// Пустая карта означает «как в наборе». Ключи проверяются при записи,
 	// чтобы в стиль страницы не попало что попало.
 	Tweaks map[string]string `json:"tweaks,omitempty"`
+
+	// StyleOpts — индивидуальные элементы стиля: скрытие/показ отдельных
+	// панелей (задняя плашка, хотбар, антенны, спектроанализатор) и свои подписи.
+	StyleOpts map[string]string `json:"style_opts,omitempty"`
 
 	// Media — свои картинки и анимации на плашке: фон, замена обложки,
 	// страховка на случай, когда обложки нет, и наклейка сбоку.
@@ -158,7 +176,17 @@ type Widget struct {
 // Каждое место хранит ссылку одного из двух видов: «fx:имя» — встроенная
 // анимация, которую виджет рисует сам, или имя загруженного файла вида
 // «0123456789abcdef.gif». Пусто — место свободно.
+type PanelLayer struct {
+	Color     string `json:"color"`
+	Bg        string `json:"bg"`
+	Dim       int    `json:"bg_dim"`
+	Blur      int    `json:"bg_blur"`
+	Transform MediaT `json:"bg_t"`
+	Hidden    bool   `json:"hidden"`
+}
+
 type WidgetMedia struct {
+	Layers map[string]PanelLayer `json:"layers"`
 	// Bg — картинка во весь фон плашки. BgDim — затемнение поверх неё в
 	// процентах: на пёстрой гифке иначе не прочитать название. BgBlur —
 	// размытие в пикселях, по той же причине.
@@ -329,6 +357,43 @@ func clampInt(v, lo, hi int) int {
 // normalize чинит ссылки и числа. Плохая ссылка просто освобождает место:
 // виджет на стриме не должен падать из-за руками поправленного файла.
 func (m *WidgetMedia) normalize() {
+	for key, layer := range m.Layers {
+		switch key {
+		case "ios_glass.back", "ios_glass.front", "snow_iphone.back", "snow_iphone.front",
+			"wmp_classic.screen", "wmp_classic.frame", "crt_holiday.screen", "crt_holiday.frame",
+			"mc_hud.toast", "mc_hud.hotbar", "efir.bg", "efir.overlay",
+			"aura.bg", "aura.overlay",
+			"capsule.bg", "capsule.overlay",
+			"ink.bg", "ink.overlay",
+			"pixel.bg", "pixel.overlay",
+			"glow.bg", "glow.overlay",
+			"sketch.bg", "sketch.overlay",
+			"bare.bg", "bare.overlay",
+			"ticker.bg", "ticker.overlay",
+			"vinyl.bg", "vinyl.overlay",
+			"tape.bg", "tape.overlay",
+			"terminal.bg", "terminal.overlay",
+			"neon.bg", "neon.overlay",
+			"glass.bg", "glass.overlay",
+			"stripe.bg", "stripe.overlay",
+			"card.bg", "card.overlay",
+			"cyber.bg", "cyber.overlay",
+			"filmstrip.title", "filmstrip.subtitle", "astrolabe.title", "astrolabe.subtitle", "glitch_ny.sign", "glitch_ny.band":
+		default:
+			delete(m.Layers, key)
+			continue
+		}
+		if len(layer.Color) != 7 || layer.Color[0] != '#' || strings.Trim(layer.Color[1:], "0123456789abcdefABCDEF") != "" {
+			layer.Color = ""
+		}
+		if !mediaRef(layer.Bg) {
+			layer.Bg = ""
+		}
+		layer.Dim = clampInt(layer.Dim, 0, 90)
+		layer.Blur = clampInt(layer.Blur, 0, 20)
+		layer.Transform.normalize()
+		m.Layers[key] = layer
+	}
 	for _, ref := range []*string{&m.Bg, &m.Cover, &m.Fallback, &m.Sticker} {
 		if !mediaRef(*ref) {
 			*ref = ""
@@ -407,29 +472,34 @@ func FrameFor(w, h int) string {
 // DefaultWidget — то, с чего начинают все.
 func DefaultWidget() Widget {
 	return Widget{
-		Preset:        "efir/lime",
-		Position:      "left-bottom",
-		Scale:         1,
-		Frame:         "16:9",
-		Gap:           40,
-		GapX:          40,
-		GapY:          40,
-		Align:         "auto",
-		Opacity:       100,
-		ShowArt:       true,
-		ShowRequester: true,
-		ShowBar:       true,
-		Motion:        true,
-		ShowOwn:       true,
-		ShowOnChange:  true,
-		Media:         WidgetMedia{BgDim: 35, StickerSide: "right", StickerSize: 72},
-		Rev:           widgetRev,
+		Preset:          "efir/lime",
+		Position:        "left-bottom",
+		Scale:           1,
+		Frame:           "16:9",
+		Gap:             40,
+		GapX:            40,
+		GapY:            40,
+		Align:           "auto",
+		Opacity:         100,
+		ShowArt:         true,
+		ShowRequester:   true,
+		ShowBar:         true,
+		Motion:          true,
+		ShowOwn:         true,
+		ShowOnChange:    true,
+		ShowLyrics:      false,
+		LyricsWrap:      true,
+		LyricsFontScale: 100,
+		LyricsBoxScale:  100,
+		LyricsOffsetMs:  0,
+		Media:           WidgetMedia{BgDim: 35, StickerSide: "right", StickerSize: 72},
+		Rev:             widgetRev,
 	}
 }
 
 // widgetRev — нынешний вид настроек виджета. Поднимать при каждом новом поле,
 // умолчание которого не «пусто», и при каждой смене смысла старого поля.
-const widgetRev = 2
+const widgetRev = 3
 
 // tweakKeys — что стример может править руками. Список закрытый: значения
 // уходят в style страницы, и принимать произвольные имена оттуда нельзя.
@@ -439,6 +509,18 @@ var tweakKeys = map[string]bool{
 	"--w-edge": true, "--w-art": true, "--w-art-radius": true,
 	"--w-title-size": true, "--w-shadow": true, "--w-title-font": true,
 	"--w-body-font": true, "--w-caps": true, "--w-weight": true,
+}
+
+var styleOptKeys = map[string]bool{
+	"bg_panel": true, "bg_target": true, "back_text": true,
+	"show_controls": true, "show_fx": true,
+	"show_hotbar": true, "show_nametag": true, "show_viz": true,
+	"show_menubar": true, "show_rings": true, "show_stamp": true,
+	"show_antennas": true, "show_sidepanel": true, "custom_label": true,
+}
+
+var bgTargetVals = map[string]bool{
+	"back": true, "front": true, "both": true, "screen": true, "frame": true, "toast": true, "hotbar": true,
 }
 
 // Списки допустимого для полей-выборов. Неизвестное значение молча
@@ -485,7 +567,21 @@ func (w *Widget) Normalize() {
 			w.GapX, w.GapY = w.Gap, w.Gap
 		}
 	}
+	if w.Rev < 3 {
+		// В третьей редакции появились субтитры CC: перенос длинных строк
+		// включён по умолчанию, чтобы концы строк не обрезались.
+		w.LyricsWrap = true
+	}
 	w.Rev = widgetRev
+	if w.LyricsFontScale == 0 {
+		w.LyricsFontScale = 100
+	}
+	w.LyricsFontScale = clampInt(w.LyricsFontScale, 85, 220)
+	if w.LyricsBoxScale == 0 {
+		w.LyricsBoxScale = 100
+	}
+	w.LyricsBoxScale = clampInt(w.LyricsBoxScale, 85, 180)
+	w.LyricsOffsetMs = clampInt(w.LyricsOffsetMs, -3000, 3000)
 	if strings.TrimSpace(w.Preset) == "" {
 		w.Preset = "efir/lime"
 	}
@@ -572,6 +668,40 @@ func (w *Widget) Normalize() {
 	if len(w.Tweaks) == 0 {
 		w.Tweaks = nil
 	}
+	for key, value := range w.StyleOpts {
+		if !styleOptKeys[key] {
+			delete(w.StyleOpts, key)
+			continue
+		}
+		if key == "custom_label" || key == "back_text" {
+			v := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(value, "\r", ""), "\n", " "))
+			maxLen := 48
+			if key == "back_text" {
+				maxLen = 64
+			}
+			if r := []rune(v); len(r) > maxLen {
+				v = string(r[:maxLen])
+			}
+			if v == "" {
+				delete(w.StyleOpts, key)
+			} else {
+				w.StyleOpts[key] = v
+			}
+		} else if key == "bg_target" {
+			if !bgTargetVals[value] {
+				delete(w.StyleOpts, key)
+			}
+		} else if key == "bg_panel" {
+			if value != "off" && value != "on" && value != "text" {
+				delete(w.StyleOpts, key)
+			}
+		} else if value != "off" && value != "on" {
+			delete(w.StyleOpts, key)
+		}
+	}
+	if len(w.StyleOpts) == 0 {
+		w.StyleOpts = nil
+	}
 
 	w.Media.normalize()
 
@@ -639,6 +769,7 @@ func (w *Widget) ApplyStyle(id string) bool {
 			w.Tweaks[k] = v
 		}
 		w.Media = st.Media
+		w.Media.Layers = maps.Clone(st.Media.Layers)
 		w.Style = id
 		return true
 	}

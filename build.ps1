@@ -17,6 +17,7 @@ param(
     [string]$Version,
     [string]$Flavor,
     [string]$TelegramRelayURL,
+    [ValidatePattern("^[a-zA-Z0-9_-]+$")][string]$SigningProfile,
     [switch]$NoZip,
     [switch]$SkipTests
 )
@@ -81,10 +82,19 @@ $env:CGO_ENABLED = "0"
 $ldflags = "-s -w -H=windowsgui -X main.version=$Version"
 if ($Flavor) { $ldflags += " -X main.flavor=$Flavor" }
 if ($TelegramRelayURL) { $ldflags += " -X songrequest/internal/server.SharedRelayURL=$TelegramRelayURL" }
+if ($SigningProfile) {
+    $signer = go run ./cmd/release-sign -profile $SigningProfile
+    if ($LASTEXITCODE -ne 0 -or $signer -notmatch '^[a-f0-9]{64}$') { throw "Signing profile unavailable" }
+    $ldflags += " -X songrequest/internal/update.PublicKey=$signer"
+}
 go build -trimpath -ldflags $ldflags -o $exe .
 if ($LASTEXITCODE -ne 0) { throw "Сборка не удалась." }
 
 $size = [math]::Round((Get-Item $exe).Length / 1MB, 1)
+if ($SigningProfile) {
+    go run ./cmd/release-sign -profile $SigningProfile -version $Version $exe
+    if ($LASTEXITCODE -ne 0) { throw "EXE signing failed" }
+}
 Write-Host "Готово: $exe ($size МБ, версия $Version)" -ForegroundColor Green
 
 if (-not $NoZip) {
@@ -145,5 +155,9 @@ Windows может сказать, что издатель неизвестен:
     Compress-Archive -Path "$staging\*" -DestinationPath $zip
     Remove-Item -Recurse -Force $staging
 
+    if ($SigningProfile) {
+        go run ./cmd/release-sign -profile $SigningProfile -version $Version $zip
+        if ($LASTEXITCODE -ne 0) { throw "ZIP signing failed" }
+    }
     Write-Host "Архив для отправки: $zip" -ForegroundColor Green
 }

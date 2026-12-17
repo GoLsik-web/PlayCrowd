@@ -52,7 +52,8 @@ const (
 )
 
 type NowPlaying struct {
-	Provider string `json:"provider"` // spotify | youtube | ""
+	OrderSource string `json:"order_source,omitempty"`
+	Provider    string `json:"provider"` // spotify | youtube | ""
 	// Source — откуда взялся трек: "order" — заказ зрителя, "own" — стример
 	// поставил сам. Зритель должен видеть разницу: иначе он решит, что
 	// заказы кто-то занял на полчаса вперёд.
@@ -104,13 +105,14 @@ type LastPlayed struct {
 
 // QueueItem — заказ в очереди.
 type QueueItem struct {
-	ID        int64  `json:"id"`
-	Source    string `json:"source"`
-	Requester string `json:"requester"`
-	Title     string `json:"title"`
-	Artist    string `json:"artist"`
-	Provider  string `json:"provider"`
-	Via       string `json:"via"`
+	Refundable bool   `json:"refundable"`
+	ID         int64  `json:"id"`
+	Source     string `json:"source"`
+	Requester  string `json:"requester"`
+	Title      string `json:"title"`
+	Artist     string `json:"artist"`
+	Provider   string `json:"provider"`
+	Via        string `json:"via"`
 	// RawRequest — что написал зритель. Показываем рядом с найденным треком:
 	// сразу видно, если подобралось не то.
 	RawRequest string `json:"raw_request"`
@@ -489,6 +491,7 @@ type State struct {
 	mu          sync.RWMutex
 	conns       map[string]ConnState
 	order       []string // порядок лампочек в панели, фиксированный
+	nowAt       time.Time
 	now         *NowPlaying
 	lastPlayed  *LastPlayed
 	queue       []QueueItem
@@ -617,6 +620,7 @@ func (s *State) SoundTest() {
 func (s *State) SetNow(n *NowPlaying) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.nowAt = time.Now()
 	s.now = n
 	s.notify()
 }
@@ -874,6 +878,12 @@ func (s *State) Snapshot() Snapshot {
 	}
 	if s.now != nil {
 		now := *s.now
+		if !now.Paused && now.DurationMs > 0 && !s.nowAt.IsZero() {
+			now.PositionMs += int(time.Since(s.nowAt).Milliseconds())
+			if now.PositionMs > now.DurationMs {
+				now.PositionMs = now.DurationMs
+			}
+		}
 		snap.Now = &now
 	}
 	if s.lastPlayed != nil {

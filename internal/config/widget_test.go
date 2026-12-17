@@ -112,3 +112,35 @@ func TestWidgetTweaksKeepPlainValues(t *testing.T) {
 		t.Fatalf("обычные значения выброшены: %v", w.Tweaks)
 	}
 }
+
+func TestWidgetLyricsDefaultsAndClamping(t *testing.T) {
+	// Старые конфиги (Rev < 3) получают LyricsWrap=true и масштаб 100%, но CC выключены по умолчанию.
+	old := Widget{Rev: 2}
+	old.Normalize()
+	if old.ShowLyrics {
+		t.Fatal("ShowLyrics should default to false")
+	}
+	if !old.LyricsWrap {
+		t.Fatal("LyricsWrap should default to true for migrated configs")
+	}
+	if old.LyricsFontScale != 100 || old.LyricsBoxScale != 100 || old.LyricsOffsetMs != 0 {
+		t.Fatalf("unexpected defaults: fs=%d bw=%d off=%d", old.LyricsFontScale, old.LyricsBoxScale, old.LyricsOffsetMs)
+	}
+
+	// Выход за пределы зажимается, а явное выключение LyricsWrap на Rev=3 сохраняется.
+	w := Widget{
+		Rev:             3,
+		ShowLyrics:      true,
+		LyricsWrap:      false,
+		LyricsFontScale: 999,
+		LyricsBoxScale:  10,
+		LyricsOffsetMs:  -9999,
+	}
+	w.Normalize()
+	if !w.ShowLyrics || w.LyricsWrap {
+		t.Fatalf("expected ShowLyrics=true LyricsWrap=false, got %v %v", w.ShowLyrics, w.LyricsWrap)
+	}
+	if w.LyricsFontScale != 220 || w.LyricsBoxScale != 85 || w.LyricsOffsetMs != -3000 {
+		t.Fatalf("clamping failed: fs=%d bw=%d off=%d", w.LyricsFontScale, w.LyricsBoxScale, w.LyricsOffsetMs)
+	}
+}

@@ -99,7 +99,7 @@
   // ── связь с приложением ────────────────────────────────────────────
 
   let retryDelay = 1000;
-  let knownOrderIds = null;
+
 
   function connect() {
     // Метка «это панель»: пока она открыта, приложение спрашивает Spotify
@@ -334,7 +334,7 @@
     if (!now) return null;
     // Громкости здесь нарочно нет: ползунок ведёт себя сам, а перерисовка
     // карточки на каждое его движение отбирала бы его прямо из-под руки.
-    return [now.title, now.artist, now.requester, now.source,
+    return [now.title, now.artist, now.requester, now.source, now.order_source,
             now.provider, now.via, now.duration_ms, now.uncertain, now.paused];
   }
 
@@ -404,8 +404,9 @@
       const yt = now.provider === "youtube";
       swap($("stage"), `
         <div class="eyebrow">
-          <i class="live"></i> В эфире
+          <i class="live"></i> ${now.paused ? I18N.t("На паузе") : I18N.t("Сейчас играет")}
           <span class="sep">/</span>
+          ${now.order_source==="donation" ? '<span class="chip money">донат</span>' : now.order_source==="points" ? `<span class="pc-points">${I18N.t("Баллы")}</span>` : ""}
           <span class="where">${now.provider === "youtube" ? "YouTube"
               : now.provider === "spotify" ? "Spotify" : I18N.t("Музыка на компьютере")}${
             now.via ? " · " + esc(I18N.t(now.via)) : ""}${
@@ -449,7 +450,7 @@
         <div class="stage-alarm">
           ${icon("triangle-alert")}
           <div>
-            <b>${broken.map((x) => esc(x.name)).join(", ")}: ${esc(broken[0].value)}</b>
+            <b>${broken.map(x => esc(x.value.startsWith(x.name) ? x.value : x.name + " · " + x.value)).join(" / ")}</b>
             <div class="hint">${esc(broken[0].hint)}</div>
           </div>
           ${broken[0].button || ""}
@@ -466,11 +467,20 @@
     const broken = list.some((x) => x.state === "fail");
     const ready = done === list.length;
 
+    const initial = !broken && !ready && (!s.spotify.connected || !s.twitch.connected);
     let brow, mark, sub;
     if (broken) {
       brow = `<div class="eyebrow alarm"><i class="live"></i> Нужно вмешаться</div>`;
-      mark = I18N.t("Что-то отвалилось");
-      sub = I18N.t("Ниже видно, что именно. Заказы пока не принимаются.");
+      mark = I18N.t("Проверь подключения");
+      sub = I18N.t("Подробности и доступные действия — ниже.");
+    } else if (initial) {
+      brow = `<div class="eyebrow quiet">${I18N.t("Два шага")}</div>`;
+      mark = I18N.t("Подключи музыку и канал");
+      sub = I18N.t("Подключи Spotify и Twitch. Донаты и оформление можно настроить позже.");
+    } else if (ready && s.paused) {
+      brow = `<div class="eyebrow quiet">${I18N.t("Приём заказов")}</div>`;
+      mark = I18N.t("Остановлен");
+      sub = I18N.t("Чтобы принимать новые заказы, нажми «возобновить заказы» в очереди.");
     } else if (ready) {
       brow = `<div class="eyebrow"><i class="live"></i> Готов принимать заказы</div>`;
       mark = I18N.t("Всё настроено");
@@ -479,8 +489,8 @@
         points: plural(s.twitch.reward_cost, "балл", "балла", "баллов", "point", "points") });
     } else {
       brow = `<div class="eyebrow quiet"><i class="live"></i> ${I18N.t("Настройка · {done} из {total}", { done, total: list.length })}</div>`;
-      mark = I18N.t("Ещё не всё готово");
-      sub = I18N.t("Пройди шаги ниже — это делается один раз. Или нажми «Провести по шагам»: мастер сделает то же самое, но с картинками и по одному шагу за раз.");
+      mark = I18N.t("Подключи музыку и проверь первый заказ");
+      sub = I18N.t("Мастер покажет, где получить Client ID для Spotify и Twitch. Для управления музыкой нужен Spotify Premium.");
     }
 
     swap($("stage"), `
@@ -489,10 +499,12 @@
         <h1 class="big">${mark}</h1>
         <p class="lead">${sub}</p>
       </div>
-      ${lastPlayed(s)}
+      ${done || s.last_played ? lastPlayed(s) : ""}
       ${ready || broken ? "" : `<div class="step-acts" style="margin:0 0 20px">
-        <button class="act small key" id="stage-setup">Провести по шагам</button>
+        <button class="act small key" id="stage-setup">${initial ? I18N.t("Подключить аккаунты") : I18N.t("Провести по шагам")}</button>
+        <button class="act small" data-stream-demo>Проверить на примере</button>
       </div>`}
+      ${initial ? `<details><summary>${I18N.t("Подробности настройки")}</summary>` : ""}
       <div class="rail"><i style="width:${(done / list.length) * 100}%"></i></div>
       <ol class="steps">
         ${list.map((step, i) => `
@@ -505,7 +517,7 @@
               ${step.button ? `<div class="step-acts">${step.button}</div>` : ""}
             </div>
           </li>`).join("")}
-      </ol>`);
+      </ol>${initial ? "</details>" : ""}`);
 
     // Кнопка живёт ровно столько, сколько карточка, поэтому вешается заново
     // после каждой отрисовки — как ползунок громкости рядом.
@@ -597,12 +609,9 @@
     host.replaceChildren(box);
   }
 
-  // ── очередь ────────────────────────────────────────────────────────
-  //
-  // Частые действия — скип и удаление — в один клик, без подтверждений.
-  // Подтверждение только у того, что не отменить: очистка очереди и бан.
-
-  let dragId = null;
+  const {renderOrders,queueAction} = window.createQueuePanel({
+    $, icon, esc, mmss, trackLine, minutesLeft, swap, say, post, openFix, state: () => lastState
+  });
 
   // ── обновление приложения ──────────────────────────────────────────
   //
@@ -842,99 +851,11 @@
 
   function fillYouTubeMode() {
     if (!config) return;
-    const mode = config.youtube_mode || "ask";
+    const mode = config.youtube_mode || "auto";
     document.querySelectorAll('input[name="yt-mode"]').forEach((r) => { r.checked = r.value === mode; });
     $("yt-ask-opts").hidden = mode !== "ask";
     $("yt-ask-seconds").value = String(config.youtube_ask_seconds ?? 60);
     $("yt-ask-else").value = config.youtube_ask_else || "skip";
-  }
-
-  function renderOrders(s) {
-    const list = s.queue;
-    const box = $("orders");
-
-    $("orders-count").textContent = list.length;
-    $("orders-count").classList.toggle("zero", list.length === 0);
-
-    const left = list.reduce((sum, i) => sum + i.duration_ms, 0);
-    $("queue-rest").textContent = list.length ? I18N.t("ещё {time}", { time: minutesLeft(left) }) : "";
-
-    $("queue-pause").textContent = s.paused ? I18N.t("возобновить заказы") : I18N.t("остановить заказы");
-    $("queue-pause").classList.toggle("on", s.paused);
-    $("queue-clear").hidden = list.length === 0;
-
-    if (!list.length) {
-      swap(box, s.twitch.reward_ready ? `
-        <div class="preview">
-          <div class="preview-label">так награду видят зрители</div>
-          <div class="preview-card">
-            <div class="preview-cost">${s.twitch.reward_cost}</div>
-            <div class="preview-text">
-              <div class="preview-title">${esc(s.twitch.reward_title)}</div>
-              <div class="preview-prompt">${I18N.t("Напиши артиста и название или ссылку. Если трек не найдётся — баллы вернутся.")}</div>
-            </div>
-          </div>
-        </div>` : `
-        <div class="void">
-          <div class="rule"></div>
-          <div class="mark">Очередь пуста</div>
-          <div class="say">Заказы появятся здесь, когда на канале заработает награда за баллы.</div>
-        </div>`);
-      knownOrderIds = new Set();
-      return;
-    }
-
-    // При первой отрисовке подсвечивать нечего: иначе после перезагрузки
-    // страницы мигнёт весь список разом.
-    const first = knownOrderIds === null;
-
-    box.innerHTML = `<ul class="rows queue-rows">${list.map((r, i) => {
-      const fresh = !first && !knownOrderIds.has(r.id) ? " fresh" : "";
-      // Заказ, который ждёт конца трека стримера, уже вынут из очереди и
-      // живёт у плеера: двигать и удалять его нечего, перетаскивать тоже.
-      // Но показать обязаны — иначе его не видно нигде: из очереди пропал,
-      // а «В эфире» ещё пусто. Ровно так 27.08 заказ и «потерялся».
-      if (r.waiting) {
-        return `<li class="waiting-row">
-          <span class="grip">${icon("clock")}</span>
-          <span class="idx">${String(i + 1).padStart(2, "0")}</span>
-          <span class="body">
-            <span class="ttl">${esc(trackLine(r.artist, r.title))}</span>
-            <span class="sub">
-              ${r.provider === "youtube" ? `<span class="tag miss">YouTube</span>` : ""}
-              ${esc(r.requester)}
-              <span class="tag">${r.starting ? "запускается…" : "заиграет сразу после трека стримера"}</span>
-            </span>
-          </span>
-          <span class="len">${r.duration_ms > 0 ? mmss(r.duration_ms) : "—"}</span>
-          <span class="deal"></span>
-        </li>`;
-      }
-      return `<li class="${fresh.trim()}" draggable="true" data-id="${r.id}">
-        <span class="grip" title="перетащи, чтобы поменять порядок">${icon("grip-vertical")}</span>
-        <span class="idx">${String(i + 1).padStart(2, "0")}</span>
-        <span class="body">
-          <span class="ttl">${esc(trackLine(r.artist, r.title))}</span>
-          <span class="sub">
-            ${r.source === "donation" ? `<span class="chip money">донат</span>` : ""}
-            ${r.uncertain ? `<span class="tag doubt" title="совпадение неточное">неточно</span>` : ""}
-            ${r.provider === "youtube" ? `<span class="tag miss">YouTube</span>` : ""}
-            ${esc(r.requester)}
-            ${r.raw_request ? `<span class="asked" title="${esc(r.raw_request)}">${esc(r.raw_request)}</span>` : ""}
-          </span>
-        </span>
-        <span class="len">${r.duration_ms > 0 ? mmss(r.duration_ms) : "—"}</span>
-        <span class="deal">
-          <button class="icon-btn" data-queue="${r.id}" data-act="fix" title="Не тот трек — выбрать правильный">${icon("search")}</button>
-          <button class="icon-btn" data-queue="${r.id}" data-act="top" title="Наверх">${icon("arrow-up")}</button>
-          <button class="icon-btn" data-queue="${r.id}" data-act="remove" title="Удалить, баллы не возвращать">${icon("x")}</button>
-          <button class="icon-btn kill" data-queue="${r.id}" data-act="refund" title="Удалить и вернуть баллы">${icon("trash-2")}</button>
-        </span>
-      </li>`;
-    }).join("")}</ul>`;
-
-    wireDrag(box);
-    knownOrderIds = new Set(list.map((r) => r.id));
   }
 
   // Полоса времени идёт сама. Состояние прилетает только при смене трека,
@@ -949,6 +870,7 @@
   // должно бежать каждую секунду.
   function runMeter(now) {
     clearInterval(meterTimer);
+    meterTimer = meterTick = null;
     meterLength = now.duration_ms || 0;
     meterFrom = Date.now() - (now.position_ms || 0);
     if (!meterLength) return;
@@ -983,55 +905,12 @@
   // выброшено из подписи, иначе она мигала бы каждые несколько секунд.
   function syncMeter(now) {
     if (!now || !now.duration_ms) return;
-    if (!meterTimer || meterLength !== now.duration_ms) return;
+    if (!meterTick || meterLength !== now.duration_ms) return;
     meterFrom = Date.now() - (now.position_ms || 0);
     // И сразу перерисовываем. Без этого перемотка доезжала до экрана только
     // к следующему тику своего таймера — то есть на секунду позже, чем мы уже
     // знали правду. На перемотке это заметно: полоса дёргалась с задержкой.
     if (meterTick) meterTick();
-  }
-
-  // Перетаскивание порядка. Родной drag&drop браузера: своя реализация на
-  // мышиных событиях ломается на каждом обновлении списка.
-  function wireDrag(box) {
-    box.querySelectorAll("li[draggable]").forEach((li) => {
-      li.ondragstart = (e) => {
-        dragId = li.dataset.id;
-        li.classList.add("dragging");
-        e.dataTransfer.effectAllowed = "move";
-      };
-      li.ondragend = () => {
-        li.classList.remove("dragging");
-        box.querySelectorAll("li").forEach((x) => x.classList.remove("over"));
-        dragId = null;
-      };
-      li.ondragover = (e) => {
-        e.preventDefault();
-        if (li.dataset.id !== dragId) li.classList.add("over");
-      };
-      li.ondragleave = () => li.classList.remove("over");
-      li.ondrop = (e) => {
-        e.preventDefault();
-        li.classList.remove("over");
-        if (!dragId || li.dataset.id === dragId) return;
-
-        const ids = [...box.querySelectorAll("li")].map((x) => x.dataset.id);
-        const from = ids.indexOf(dragId);
-        ids.splice(from, 1);
-        ids.splice(ids.indexOf(li.dataset.id), 0, dragId);
-
-        // Отказ сервера ловим наравне с обрывом связи: иначе панель
-        // показывает новый порядок, следующее состояние молча возвращает
-        // старый, и выглядит это как «перетаскивание отскакивает само».
-        fetch("/api/queue/reorder", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(ids.map(Number)),
-        })
-          .then((r) => { if (!r.ok) say(I18N.t("Не смог поменять порядок"), true); })
-          .catch(() => say(I18N.t("Не смог поменять порядок"), true));
-      };
-    });
   }
 
   // Подтверждение прямо на кнопке: диалог браузера выглядит чужеродно и
@@ -1070,10 +949,12 @@
 
   $("queue-clear").onclick = (e) => {
     const btn = e.currentTarget;
-    // Подтверждение должно называть последствие: баллы вернутся всем, и это
-    // не то же самое, что «удалить из очереди» построчно.
-    confirmThen(btn, I18N.t("очистить и вернуть баллы?"),
-      () => post("/api/queue/clear?refund=1", btn));
+    const hasPoints = lastState?.queue?.some(row => row.refundable && !row.starting);
+    confirmThen(btn, hasPoints ? I18N.t("очистить и вернуть баллы?") : I18N.t("очистить очередь?"),
+      async () => {
+        const result = await post("/api/queue/clear?refund=1", btn);
+        if (result?.warning) say(result.warning, "warn");
+      });
   };
 
   $("ban-add").onclick = (e) => {
@@ -1395,12 +1276,17 @@
     if (want && select.value !== want) select.value = want;
   }
 
-  $("yt-browser").onchange = async (e) => {
-    if (await saveConfig({ youtube_browser: e.target.value })) {
-      say(I18N.t("Сохранено. Применится к следующему заказу с YouTube."));
-    }
+  $("yt-check").onclick = async () => {
+    const btn=$("yt-check"), status=$("yt-check-result");
+    btn.disabled=true;
+    status.textContent=I18N.t("Проверяю загрузку и звук…");
+    try {
+      const r=await fetch("/api/youtube/check",{method:"POST"});
+      const data=await r.json();
+      status.textContent=r.ok && data.ok ? I18N.t("YouTube работает. Звук проверен без вывода в эфир.") : errLine(data);
+    } catch { status.textContent=I18N.t("Проверка прервалась. Попробуй ещё раз."); }
+    finally {btn.disabled=false;}
   };
-
   $("yt-device").onchange = async (e) => {
     if (await saveConfig({ audio_device: e.target.value })) {
       say(I18N.t("Устройство сохранено. Оно применится к следующему заказу с YouTube."));
@@ -1441,18 +1327,8 @@
   // которое смотрел, кнопки «назад» не было вовсе — только прокрутка обратно,
   // а настройки лежали одной сеткой из девяти блоков подряд.
   //
-  // Как стало. Разделы живут в меню поверх страницы: слева список разделов,
-  // справа один раздел за раз. Признак «раздел открыт» остался прежним —
-  // hidden на самой секции, — поэтому весь остальной код (проверки вида
-  // «панель виджета на экране, значит перерисуй кадр») работает как работал и
-  // про меню ничего не знает.
-
+  // The current workspace replaces the live view while playback continues.
   const MENU_SECTIONS = ["settings", "youtube", "widget", "language", "log"];
-
-  // Меню гаснет плавно, и до конца исчезновения прятать его нельзя — иначе
-  // вместо ухода будет рывок. Отсюда таймер и обязательная его отмена, если
-  // меню успели открыть заново.
-  let menuHideTimer = null;
 
   function menuShown() {
     return !$("menu").hidden;
@@ -1486,38 +1362,26 @@
   }
 
   function openSection(name) {
-    clearTimeout(menuHideTimer);
-    menuHideTimer = null;
-
-    const menu = $("menu");
-    if (menu.hidden) {
-      menu.hidden = false;
-      // Страница позади перестаёт прокручиваться: две полосы прокрутки
-      // рядом — своя у меню и чужая у страницы — сбивают с толку, а колесом
-      // мыши над краем уезжало то, что под меню.
-      document.body.classList.add("menu-open");
-      // Класс вешаем следующим кадром: смену прямо в момент появления
-      // элемента браузер переходом не считает, и меню выскочило бы рывком.
-      requestAnimationFrame(() => menu.classList.add("on"));
-    }
+    if(!MENU_SECTIONS.includes(name))return;
+    if(name!=="widget")flushMedia();
+    $("pc-live").hidden=true;
+    $("menu").hidden=false;
+    document.body.dataset.section=name;
     markSection(name);
-    $("menu-body").scrollTop = 0;
+    $("menu-body").scrollTop=0;
+    window.scrollTo(0,0);
     fillSection(name);
+    if(name==="widget")requestAnimationFrame(wxLayout);
   }
-
   function closeMenu() {
-    const menu = $("menu");
-    if (menu.hidden) return;
-    menu.classList.remove("on");
-    // Разделы прячем не сразу, а вместе с самим меню: иначе на время ухода в
-    // нём осталась бы пустая рамка.
-    menuHideTimer = setTimeout(() => {
-      menu.hidden = true;
-      document.body.classList.remove("menu-open");
-      markSection(null);
-      menuHideTimer = null;
-    }, 340);
+    flushMedia();
+    $("menu").hidden=true;
+    $("pc-live").hidden=false;
+    document.body.dataset.section="live";
+    markSection(null);
+    window.scrollTo(0,0);
   }
+  window.pcSection=name=>name==="live"?closeMenu():openSection(name);
 
   // ── Вкладки внутри настроек ─────────────────────────────────
 
@@ -1558,6 +1422,7 @@
     });
     $("menu-body").scrollTop = 0;
     fillTab(tab);
+    updateGuide();
   }
 
   // Старые имена оставлены нарочно: их зовут из подсказок, с главного экрана и
@@ -1596,7 +1461,6 @@
       $("donation-min").value = config.donation_min ?? "";
 	  $("donation-prefix").value = config.donation_prefix || "!музыка";
       $("command-prefix").value = config.command_prefix || "!";
-      $("yt-browser").value = config.youtube_browser || "";
       $("yt-device").value = config.audio_device || "";
     $("yt-volume").value = config.youtube_volume ?? 100;
     $("yt-volume-val").textContent = ($("yt-volume").value) + "%";
@@ -1677,8 +1541,9 @@
         body: JSON.stringify(patch),
       });
       if (!r.ok) throw new Error();
+      const saved = await r.json();
       const optimisticWidget = config && config.widget;
-      config = await r.json();
+      config = saved;
       if (wxPending > (patch.widget ? 1 : 0) && optimisticWidget) config.widget = optimisticWidget;
       refreshModeHints();
       // Цена плейлиста считается от цены трека и числа треков, то есть от
@@ -1913,20 +1778,7 @@
     }
 
     const q = e.target.closest("[data-queue]");
-    if (q) {
-      const id = q.dataset.queue;
-      if (q.dataset.act === "fix") {
-        openFix(id);
-        return;
-      }
-      const path = {
-        top: `/api/queue/${id}/top`,
-        remove: `/api/queue/${id}/remove`,
-        refund: `/api/queue/${id}/remove?refund=1`,
-      }[q.dataset.act];
-      if (path) post(path, q);
-      return;
-    }
+    if (q) return queueAction(q);
 
     // Заказы с YouTube, ждущие решения.
     const yta = e.target.closest("[data-yta]");
@@ -2062,6 +1914,7 @@
     if (pick) applyFix(pick.dataset.pick, pick);
   };
   document.addEventListener("keydown", (e) => {
+    if (document.querySelector("dialog[open]")) return;
     if (e.key === "Escape" && !$("conn-pop").hidden) { toggleConns(false); return; }
     if (e.key === "Escape" && !$("fix").hidden) { closeFix(); return; }
     // Esc закрывает меню. Окно «не тот трек» лежит поверх него, поэтому
@@ -2152,11 +2005,19 @@
   }
 
   $("log-toggle").onclick = () => toggleLog();
-  $("telegram-toggle").onclick = () => {
-    openSection("settings");
-    document.querySelector('[data-tab="misc"]').click();
-    $("telegram-settings").scrollIntoView({ block: "start", behavior: "smooth" });
+  $("account-guide").onclick = () => { closeMenu(); window.srSetupOpen(); };
+  const guides = {
+    conn: "Spotify, Twitch и доступ к сети",
+    orders: "Правила, донаты, звук и модерация",
+    fallback: "Выбери, что делать, если трека нет в Spotify",
+    misc: "Параметры приложения и поддержка"
   };
+  function updateGuide() {
+    $("tab-guide").textContent = I18N.t(guides[document.querySelector("#settings-tabs .on")?.dataset.tab || "conn"]);
+  }
+
+  I18N.onChange(updateGuide);
+  updateGuide();
 
   // Хронику открывают, чтобы разобраться по ходу стрима: застывший на
   // моменте открытия список для этого бесполезен.
@@ -2201,9 +2062,6 @@
   });
 
   $("menu-back").onclick = closeMenu;
-  // Клик по затемнению — тот же «назад». Затемнение для того и нужно: видно,
-  // что главный экран никуда не делся и до него один клик.
-  document.querySelector(".menu-scrim").onclick = closeMenu;
   $("menu-nav").onclick = (e) => {
     const b = e.target.closest("[data-menu]");
     if (b) openSection(b.dataset.menu);
@@ -2716,9 +2574,20 @@
   const wxFrame = (w) => WX_FRAMES[w.frame] || WX_FRAMES["16:9"];
 
   // Фрейм зовёт это, когда виджет внутри готов слушаться.
+  let wxColorWatch;
+  function wxSample() {
+    const field = $("wx-tweaks").querySelector('input[data-tweak="--w-accent"]:disabled');
+    if (!field || !wxApi) return;
+    const sampled=wxApi.card.dataset.sample;
+    field.value=asHex(sampled || getComputedStyle(wxApi.card).getPropertyValue("--w-accent"));
+    field.parentElement.querySelector("small").textContent=sampled ? field.value : I18N.t("Нет обложки");
+  }
   window.wxReady = () => {
     try { wxApi = $("wx-frame").contentWindow.wxPreview; } catch { wxApi = null; }
     if (!wxApi) return;
+    if (wxColorWatch) wxColorWatch.disconnect();
+    wxColorWatch=new MutationObserver(wxSample);
+    wxColorWatch.observe(wxApi.card,{attributes:true,attributeFilter:["data-sample","data-cover"]});
     wxApi.setLang(I18N.lang());
     wxPaint();
     wxApi.track(wxNow());
@@ -2821,14 +2690,32 @@
   // собираем заново, иначе каждая правка стирала бы остальные.
   // Для panel-scenes.js: читать и сохранять виджет тем же путём, что и редактор.
   window.SongWidget = { get: () => widget(), save: (patch) => saveWidget(patch) };
+  const pcUndo = [];
+  window.pcStyle = {
+    exportLook: () => lookOf(widget()),
+    async importLook(value) {
+      if (!value || typeof value.preset !== "string" || !value.preset || value.media && Object.keys(value.media).length) return false;
+      const patch = lookOf(value);
+      delete patch.media;
+      return saveWidget(patch);
+    },
+    async undo() {
+      if (!pcUndo.length || wxPending) return false;
+      const prev = pcUndo.pop();
+      if (await saveWidget(prev, true)) return true;
+      pcUndo.push(prev);
+      return false;
+    }
+  };
   let wxPending = 0;
   let wxServerSig = "";
-  async function saveWidget(patch) {
-    const next = Object.assign({}, widget(), patch);
+  async function saveWidget(patch, restoring=false) {
+    const before = structuredClone(widget());
+    const next = restoring ? {...patch} : Object.assign({}, widget(), patch);
     // В режиме настройки своего стиля каждая правка вида сразу пишется и в
     // сам стиль: человек настраивает стиль, а не «плашку, которую потом
     // надо не забыть сохранить».
-    if (wxEditing && !("styles" in patch)) {
+    if (!restoring && wxEditing && !("styles" in patch)) {
       next.styles = (next.styles || []).map((st) => (st.id === wxEditing
         ? Object.assign({ id: st.id, name: st.name }, lookOf(next)) : st));
       next.style = wxEditing;
@@ -2840,7 +2727,14 @@
     if (config) config.widget = next;
     wxPending++;
     try {
+      wxPaint();
       const ok = await saveConfig({ widget: next });
+      if (ok && !restoring && JSON.stringify(before)!==JSON.stringify(next)) {
+        pcUndo.push(before);
+        if (pcUndo.length>12) pcUndo.shift();
+      }
+      if (!ok && config?.widget===next) config.widget=before;
+      if (wxPending>1) return ok;
       drawWidget();
       document.dispatchEvent(new Event("widget-change"));
       return ok;
@@ -2864,6 +2758,7 @@
   $("wx-tabs").onclick = (e) => {
     const b = e.target.closest("[data-wtab]");
     if (!b) return;
+    flushMedia();
     wxTab = b.dataset.wtab;
     document.querySelectorAll("#wx-tabs [data-wtab]").forEach((t) => t.classList.toggle("on", t === b));
     document.querySelectorAll("#wx-side [data-wpane]").forEach((p) => { p.hidden = p.dataset.wpane !== wxTab; });
@@ -2876,7 +2771,27 @@
   // ── стиль ──────────────────────────────────────────────────────────
 
   // Мини-плашка для плитки. Та же вёрстка и тот же widget.css, что в кадре.
+  let miniUid = 0;
   function miniCard(family, variant) {
+    if (window.WIDGET_SKIN_FAMILIES && window.WIDGET_SKIN_FAMILIES[family] && typeof window.widgetSkinHtml === "function") {
+      const uid = "m" + (++miniUid);
+      return `<span class="card show" data-family="${family}" data-variant="${variant}"
+          data-skin="on" data-lyrics="off" data-pos="left-bottom" data-art="on" data-bar="on" data-align="left">
+        <span class="skin-root">${widgetSkinHtml(family, {
+          uid,
+          title: WX_TRACKS[1].title,
+          artist: WX_TRACKS[1].artist,
+          by: I18N.t("заказал {who}", { who: "mikhail" }),
+          art: wxCover(1),
+          pct: 52,
+          curTime: "1:42",
+          lenTime: "3:18",
+          remTime: "-1:36",
+          paused: false,
+          own: false,
+        })}</span>
+      </span>`;
+    }
     return `<span class="card show" data-family="${family}" data-variant="${variant}"
         data-pos="left-bottom" data-art="on" data-bar="on" data-align="left" style="--progress:.46">
       <span class="aura"><i></i></span>
@@ -2941,7 +2856,7 @@
         // Все поля явно: сервер кладёт присланное поверх сохранённого.
         const t0 = { scale: 100, x: 0, y: 0, rot: 0, flip: false };
         patch.media = Object.assign({}, w0.media || {}, {
-          bg: "", cover: "", fallback: "", sticker: "", bg_dim: 35, bg_blur: 0,
+          layers:null, bg: "", cover: "", fallback: "", sticker: "", bg_dim: 35, bg_blur: 0,
           bg_t: t0, cover_t: t0, fallback_t: t0, sticker_t: t0,
         });
       }
@@ -3027,6 +2942,152 @@
   };
   $("wx-variants").onmouseleave = () => { if (wxLive) { wxLive = null; wxPaint(); } };
 
+  // ── индивидуальные элементы стиля ──────────────────────────────────
+
+  function drawStyleParts(w) {
+    const fam = widgetPreset(w.preset).family.id;
+    const parts = (window.WIDGET_STYLE_PARTS && window.WIDGET_STYLE_PARTS[fam]) || [];
+    const group = $("wx-parts-group");
+    const box = $("wx-parts");
+    if (!group || !box) return;
+    group.hidden = parts.length === 0;
+    if (!parts.length) { box.innerHTML = ""; box.dataset.fam = ""; return; }
+    const opts = w.style_opts || {};
+    if (box.dataset.fam !== fam + "|" + I18N.lang()) {
+      box.dataset.fam = fam + "|" + I18N.lang();
+      box.innerHTML = parts.map((p) => {
+        if (p.kind === "seg") {
+          const cur = opts[p.key] || "on";
+          return `<div class="wxe-part-block" data-part-key="${esc(p.key)}">
+            <div class="wxe-label" style="margin-bottom:6px">${esc(I18N.t(p.name))}</div>
+            <div class="wxe-seg small" data-opt-seg="${esc(p.key)}">${p.options.map((o) =>
+              `<button class="${o.id === cur ? "on" : ""}" data-opt-val="${esc(o.id)}">${esc(I18N.t(o.name))}</button>`
+            ).join("")}</div>
+            ${p.hint ? `<small class="hint">${esc(I18N.t(p.hint))}</small>` : ""}
+          </div>`;
+        }
+        if (p.kind === "action") {
+          return `<button class="act small" style="margin:6px 0" data-opt-goto-bg="${esc(p.target || "back")}">${esc(I18N.t(p.name))}</button>`;
+        }
+        if (p.kind === "text") {
+          const hide = p.showWhen && (opts[p.showWhen.key] || "on") !== p.showWhen.val;
+          return `<label class="field" style="margin-top:6px" data-part-key="${esc(p.key)}" ${hide ? "hidden" : ""}>
+            <span>${esc(I18N.t(p.name))}</span>
+            <input type="text" data-opt-text="${esc(p.key)}" maxlength="64" spellcheck="false" autocomplete="off"
+              placeholder="${esc(p.placeholder || "")}" value="${esc(opts[p.key] || "")}">
+            ${p.hint ? `<small class="hint">${esc(I18N.t(p.hint))}</small>` : ""}
+          </label>`;
+        }
+        return `<label class="wxe-switch" style="margin-bottom:6px">
+          <input type="checkbox" data-opt-toggle="${esc(p.key)}" ${opts[p.key] === "off" ? "" : "checked"}><i></i>
+          <span><b>${esc(I18N.t(p.name))}</b>${p.hint ? `<small>${esc(I18N.t(p.hint))}</small>` : ""}</span>
+        </label>`;
+      }).join("");
+    } else {
+      box.querySelectorAll("[data-opt-toggle]").forEach((inp) => {
+        inp.checked = opts[inp.dataset.optToggle] !== "off";
+      });
+      box.querySelectorAll("[data-opt-seg]").forEach((segBox) => {
+        const cur = opts[segBox.dataset.optSeg] || "on";
+        segBox.querySelectorAll("[data-opt-val]").forEach((b) => b.classList.toggle("on", b.dataset.optVal === cur));
+      });
+      box.querySelectorAll("[data-opt-text]").forEach((inp) => {
+        if (document.activeElement !== inp) inp.value = opts[inp.dataset.optText] || "";
+      });
+      parts.forEach((p) => {
+        if (p.showWhen) {
+          const node = box.querySelector('[data-part-key="' + p.key + '"]');
+          if (node) node.hidden = (opts[p.showWhen.key] || "on") !== p.showWhen.val;
+        }
+      });
+    }
+  }
+
+  const selectedPanels=new Map();
+  function panelInfo(w=widget()){
+    const family=widgetPreset(w.preset).family.id;
+    const targets=pcTargets(family);
+    const target=targets.find(t=>t.id===selectedPanels.get(family)) ||
+      targets.find(t=>t.id===w.style_opts?.bg_target) || targets[0];
+    return {family,targets,target,...pcLayer(family,target.id,w.media||{},w.style_opts)};
+  }
+
+  function drawBgTarget(w) {
+    const group=$("wx-bg-target-group"), box=$("wx-bg-target");
+    group.hidden=wxSlot!=="bg";
+    if(group.hidden)return;
+    const {family,targets,target,layer}=panelInfo(w);
+    box.innerHTML=targets.map(t=>{
+      const item=pcLayer(family,t.id,w.media||{},w.style_opts).layer;
+      const title=item.bg?mediaName(item.bg):item.color||I18N.t("Без картинки");
+      return '<button type="button" aria-pressed="'+(target.id===t.id)+'" data-bg-target="'+esc(t.id)+'"><b>'+esc(I18N.t(t.name))+'</b><small>'+esc(item.hidden?I18N.t("Скрыто"):title)+'</small></button>';
+    }).join("");
+    const hide=$("pc-layer-hide");
+    $("pc-fill-color").value=layer.color||"#17273c";
+    $("pc-fill-reset").disabled=!layer.color;
+    hide.disabled=!layer.bg&&!layer.color;
+    hide.textContent=I18N.t(layer.hidden?"Показать фон":"Скрыть фон");
+    $("pc-layer-clear").disabled=!layer.bg;
+    $("pc-layer-copy").disabled=!layer.bg&&!layer.color;
+    const off=(target.id==="back" && w.style_opts?.bg_panel==="off") || (target.id==="hotbar" && w.style_opts?.show_hotbar==="off");
+    $("pc-layer-enable").hidden=!off;
+  }
+  $("pc-layer-enable").onclick=()=>setStyleOpt(panelInfo().target.id==="back"?"bg_panel":"show_hotbar","on",false);
+  $("pc-fill-color").onchange=e=>saveMedia({color:e.target.value,hidden:false});
+  $("pc-fill-reset").onclick=()=>saveMedia({color:""});
+  $("pc-layer-hide").onclick=()=>saveMedia({hidden:!panelInfo().layer.hidden});
+  $("pc-layer-clear").onclick=()=>saveMedia({bg:""});
+  $("pc-layer-copy").onclick=()=>{
+    const {targets,target,layer}=panelInfo();
+    const other=targets.find(t=>t.id!==target.id);
+    if(other && confirm(I18N.t("Заменить фон другого слоя?")))saveMedia({...layer},other.id);
+  };
+  function chooseLayer(id){
+    flushMedia();
+    selectedPanels.set(panelInfo().family,id);
+    wxSlot="bg";drawWidget();
+  }
+
+  function setStyleOpt(key, val, liveOnly) {
+    const next = Object.assign({}, widget().style_opts || {});
+    if (val === null || val === "" || (key !== "bg_target" && val === "on")) delete next[key];
+    else next[key] = val;
+    const clean = Object.keys(next).length ? next : null;
+    if (liveOnly) liveSet({ style_opts: clean });
+    else saveWidget({ style_opts: clean });
+  }
+
+  $("wx-parts").onclick = (e) => {
+    const sb = e.target.closest("[data-opt-val]");
+    if (sb) {
+      const segBox = sb.closest("[data-opt-seg]");
+      if (segBox) setStyleOpt(segBox.dataset.optSeg, sb.dataset.optVal, false);
+      return;
+    }
+    const gb = e.target.closest("[data-opt-goto-bg]");
+    if (gb) {
+      const target = gb.dataset.optGotoBg;
+      chooseLayer(target);
+      wxSlot = "bg";
+      const tab = document.querySelector('#wx-tabs [data-wtab="media"]');
+      if (tab) tab.click();
+      drawWidget();
+    }
+  };
+  $("wx-parts").onchange = (e) => {
+    const t = e.target;
+    if (t.dataset.optToggle) setStyleOpt(t.dataset.optToggle, t.checked ? "on" : "off", false);
+    else if (t.dataset.optText) setStyleOpt(t.dataset.optText, t.value.trim(), false);
+  };
+  $("wx-parts").oninput = (e) => {
+    const t = e.target;
+    if (t.dataset.optText) setStyleOpt(t.dataset.optText, t.value.trim(), true);
+  };
+  $("wx-bg-target").onclick = (e) => {
+    const b = e.target.closest("[data-bg-target]");
+    if (b) chooseLayer(b.dataset.bgTarget);
+  };
+
   // ── обложка ────────────────────────────────────────────────────────
 
   function drawShapes(w) {
@@ -3080,6 +3141,7 @@
   // приехать как rgba(...). Берём то, что реально нарисовал браузер.
   function asHex(value) {
     const v = String(value).trim();
+    if (!v || v === "none" || v === "transparent") return "#14161a";
     if (/^#[0-9a-f]{6}$/i.test(v)) return v;
     const probe = document.createElement("span");
     probe.style.color = v;
@@ -3115,6 +3177,7 @@
 
     // Ползунки ручной настройки разложены по вкладкам (размер обложки — в
     // «Обложке», кегль — в «Цвете»), но устроены одинаково.
+    wxSample();
     document.querySelectorAll("[data-tweak-slider]").forEach((box) => {
       const key = box.dataset.tweakSlider;
       const set = tweaks[key] !== undefined;
@@ -3224,7 +3287,9 @@
   // вкладку, и после каждой загрузки или удаления.
   let wxFiles = [];
 
-  const wxMedia = (w) => Object.assign({ bg_dim: 0, sticker_side: "right", sticker_size: 72 }, (w || widget()).media || {});
+  function wxMedia(w=widget()){
+    return Object.assign({sticker_side:"right",sticker_size:72},w.media||{},panelInfo(w).layer);
+  }
   const isVid = (ref) => /\.(webm|mp4)$/.test(ref);
 
   // Превью картинки для плиток. Ролик в плитке тоже играет — без звука:
@@ -3267,6 +3332,7 @@
     const sig = WX_SLOTS.map((s) => m[s.field] || "").join("|") + "|" + wxSlot + "|" + I18N.lang();
     if (box.dataset.sig !== sig) {
       box.dataset.sig = sig;
+      box.querySelectorAll("[data-thumb]").forEach(el=>el._fx?.stop());
       box.innerHTML = WX_SLOTS.map((s) => `
         <button class="wxe-slot${s.id === wxSlot ? " on" : ""}${m[s.field] ? " full" : ""}" data-slot="${s.id}">
           <span class="wxe-slot-thumb" data-thumb="${s.id}"></span>
@@ -3314,15 +3380,30 @@
   async function loadFiles() {
     try {
       wxFiles = await (await fetch("/api/widget/media")).json();
+      if(!Array.isArray(wxFiles))wxFiles=[];
     } catch { wxFiles = []; }
     drawLib(wxMedia());
   }
 
-  function saveMedia(patch) {
-    return saveWidget({ media: Object.assign(wxMedia(), patch) });
+  function patchedMedia(patch,id){
+    const w=wxView(),m={...w.media};
+    if(!Object.keys(patch).some(k=>k==="hidden"||k==="color"||k==="bg"||k.startsWith("bg_")))return {...m,...patch};
+    const {family,target}=panelInfo(w);
+    const part=id||target.id;
+    const {key,layer}=pcLayer(family,part,m,w.style_opts);
+    const next={...layer,...patch};
+    if("bg" in patch)next.hidden=false;
+    return {...m,layers:{...m.layers,[key]:next}};
   }
-  function liveMedia(patch) {
-    liveSet({ media: Object.assign(wxMedia(), (wxLive || {}).media || {}, patch) });
+  function saveMedia(patch,id) {
+    clearTimeout(mSaveTimer);mSaveTimer=null;
+    return saveWidget({media:patchedMedia(patch,id)});
+  }
+  function liveMedia(patch) { liveSet({media:patchedMedia(patch)}); }
+  function flushMedia(){
+    if(!mSaveTimer)return;
+    clearTimeout(mSaveTimer);mSaveTimer=null;
+    if(wxLive?.media)saveWidget({media:wxLive.media});
   }
 
   $("wx-slots").onclick = (e) => {
@@ -3334,8 +3415,10 @@
     }
     const b = e.target.closest("[data-slot]");
     if (!b) return;
+    flushMedia();
     wxSlot = b.dataset.slot;
     drawSlots(widget());
+    drawBgTarget(widget());
   };
 
   // Клик по картинке ставит её в выбранное место. Повторный клик по уже
@@ -3345,7 +3428,7 @@
     if (del) {
       e.stopPropagation();
       const r = await fetch("/api/widget/media/" + encodeURIComponent(del.dataset.del) + "/delete", { method: "POST" });
-      if (r.ok) config = await r.json();
+      if (r.ok) {config = await r.json();pcUndo.length=0;}
       await loadFiles();
       drawWidget();
       return;
@@ -3368,6 +3451,7 @@
 
   // Загрузка: и через выбор файла, и перетаскиванием в рамку.
   async function upload(files) {
+    const destination=panelInfo().key,initialSlot=wxSlot;
     let last = "";
     for (const f of files) {
       if (f.size > 10 * 1048576) {
@@ -3391,7 +3475,7 @@
     await loadFiles();
     // Только что загруженное сразу встаёт в выбранное место: человек
     // загружал его ровно для этого.
-    if (last) {
+    if (last && initialSlot===wxSlot && destination===panelInfo().key) {
       const field = WX_SLOTS.find((s) => s.id === wxSlot).field;
       const patch = { [field]: last };
       if (field === "bg" && !wxMedia().bg_dim) patch.bg_dim = 35;
@@ -3421,7 +3505,7 @@
   };
   const T_BOOL = { flip: true, gray: true, back: true };
   // Медиа «как сейчас в кадре»: сохранённое плюс то, что ещё тянут.
-  const curMedia = () => Object.assign(wxMedia(), (wxLive || {}).media || {});
+  const curMedia = () => wxMedia(wxView());
   const curT = () => Object.assign({}, T0, curMedia()[slotField() + "_t"] || {});
 
   // Правка сразу видна в кадре, а на диск ложится, когда рука отпустила:
@@ -3430,7 +3514,7 @@
   function mSet(patch, when) {
     liveMedia(patch);
     clearTimeout(mSaveTimer);
-    const save = () => saveWidget({ media: curMedia() });
+    const save = () => {mSaveTimer=null;return saveWidget({ media: wxView().media });};
     if (when === "now") save();
     else if (when === "later") mSaveTimer = setTimeout(save, 450);
     drawTools(curMedia(), true);
@@ -3470,7 +3554,7 @@
     if (!on) return;
     const slot = WX_SLOTS.find((s) => s.id === wxSlot);
     if (!quick) {
-      $("wx-tools-title").textContent = I18N.t(slot.name) + " · " + mediaName(ref);
+      $("wx-tools-title").textContent = I18N.t(wxSlot==="bg"?panelInfo().target.name:slot.name) + " · " + mediaName(ref);
       const th = $("wx-tools-thumb");
       if (th.dataset.ref !== ref) { th.dataset.ref = ref; mediaThumb(th, ref); }
     }
@@ -3536,7 +3620,8 @@
       if (!mediaMode() || !wxApi || !wxApi.places) return;
       e.stopImmediatePropagation();
       e.preventDefault();
-      const r = wxApi.places[wxSlot].getBoundingClientRect();
+      const place=wxSlot==="bg"?wxApi.panel(panelInfo().target.id):wxApi.places[wxSlot];
+      const r = (place||wxApi.slot).getBoundingClientRect();
       md = { x0: e.clientX, y0: e.clientY, w: r.width || 1, h: r.height || 1, t: curT() };
       wxCamHold = true;
       try { hit.setPointerCapture(e.pointerId); } catch { /* мышь уже ушла — дотащим и так */ }
@@ -3626,8 +3711,10 @@
         if (st.cover_shape && widgetCan(card.dataset.family, "shape")) card.dataset.shape = st.cover_shape;
         const art = card.querySelector(".art");
         const m = st.media || {};
-        if (m.cover) mediaThumb(art, m.cover);
-        else art.innerHTML = `<img src="${cover}" alt=""><img class="px" src="${wxCovers.px1}" alt="">`;
+        if (art) {
+          if (m.cover) mediaThumb(art, m.cover);
+          else art.innerHTML = `<img src="${cover}" alt=""><img class="px" src="${wxCovers.px1}" alt="">`;
+        }
         if (m.bg) {
           const bg = document.createElement("span");
           bg.className = "mbg on";
@@ -3846,10 +3933,9 @@
     });
     $("wx-anchors").style.setProperty("--wx-arn", (fw / fh).toFixed(4));
     $("wx-anchors").style.setProperty("--wx-ar", fw + " / " + fh);
-    $("wx-frame-hint").innerHTML = I18N.t(
-      "В OBS у источника «Браузер» поставь ширину <b>{w}</b> и высоту <b>{h}</b> " +
-      "и растяни его на весь кадр. Или просто перетащи кнопку «Перетащить в OBS» " +
-      "в окно сцены — размер подставится сам.", { w: fw, h: fh });
+    $("wx-frame-hint").textContent = "OBS · " + fw + " × " + fh;
+    $("wx-frame-hint").title = I18N.t(
+      "В OBS у источника «Браузер» поставь ширину <b>{w}</b> и высоту <b>{h}</b> и растяни его на весь кадр. Или просто перетащи кнопку «Перетащить в OBS» в окно сцены — размер подставится сам.", { w: fw, h: fh }).replace(/<[^>]+>/g,"");
     // OBS понимает эти параметры у брошенной в сцену ссылки и сразу создаёт
     // источник нужного размера. Самому виджету они не мешают.
     $("wx-drag").href = location.origin + "/widget?layer-name=" +
@@ -4004,6 +4090,31 @@
   $("wx-bar-on").onchange = (e) => saveWidget({ show_bar: e.target.checked });
   $("wx-time-on").onchange = (e) => saveWidget({ show_time: e.target.checked });
   $("wx-eq-on").onchange = (e) => saveWidget({ show_eq: e.target.checked });
+  $("wx-lyrics-on").onchange = (e) => saveWidget({ show_lyrics: e.target.checked });
+  $("wx-lyrics-wrap").onchange = (e) => saveWidget({ lyrics_wrap: e.target.checked });
+  const fmtLyrOff = (v) => (v > 0 ? "+" : "") + I18N.t("{n} мс", { n: v });
+  live($("wx-lyrics-fs"), (v) => {
+    $("wx-lyrics-fs-val").textContent = v + "%";
+    liveSet({ lyrics_font_scale: v });
+  }, (v) => saveWidget({ lyrics_font_scale: v }));
+  live($("wx-lyrics-bw"), (v) => {
+    $("wx-lyrics-bw-val").textContent = v + "%";
+    liveSet({ lyrics_box_scale: v });
+  }, (v) => saveWidget({ lyrics_box_scale: v }));
+  live($("wx-lyrics-off"), (v) => {
+    $("wx-lyrics-off-val").textContent = fmtLyrOff(v);
+    liveSet({ lyrics_offset_ms: v });
+  }, (v) => saveWidget({ lyrics_offset_ms: v }));
+  $("wx-lyrics-quick").onclick = (e) => {
+    const b = e.target.closest("[data-lyr-act]");
+    if (!b) return;
+    const act = b.dataset.lyrAct;
+    const curOff = Number.isFinite(widget().lyrics_offset_ms) ? widget().lyrics_offset_ms : 0;
+    if (act === "off-minus") saveWidget({ lyrics_offset_ms: Math.max(-3000, curOff - 50) });
+    else if (act === "off-plus") saveWidget({ lyrics_offset_ms: Math.min(3000, curOff + 50) });
+    else if (act === "off-zero") saveWidget({ lyrics_offset_ms: 0 });
+    else if (act === "reset") saveWidget({ lyrics_font_scale: 100, lyrics_box_scale: 100 });
+  };
   $("wx-own-on").onchange = (e) => saveWidget({ show_own: e.target.checked });
   $("wx-pause-on").onchange = (e) => saveWidget({ hide_on_pause: e.target.checked });
   $("wx-onchange").onchange = (e) => saveWidget({ show_on_change: e.target.checked });
@@ -4143,6 +4254,7 @@
       t.classList.toggle("on", t.dataset.family === family.id);
     });
     drawVariants(w);
+    drawStyleParts(w);
 
     // Обложка
     $("wx-art-on").checked = w.show_art !== false;
@@ -4159,6 +4271,7 @@
 
     // Своё и свои стили
     drawSlots(w);
+    drawBgTarget(w);
     drawMine(w);
 
     // Анимация
@@ -4176,7 +4289,8 @@
     $("wx-gapy").disabled = ticker || pv === "middle";
     $("wx-gapx").closest(".wxe-slider").classList.toggle("off", $("wx-gapx").disabled);
     $("wx-gapy").closest(".wxe-slider").classList.toggle("off", $("wx-gapy").disabled);
-    $("wx-pos-hint").textContent = ticker
+    $("wx-pos-hint").textContent = ticker ? I18N.t("Сверху или снизу") : I18N.t("Перетащи плашку в кадре");
+    $("wx-pos-hint").title = ticker
       ? I18N.t("Тикер занимает всю ширину кадра: остаётся только выбрать верх или низ.")
       : I18N.t("Плашку можно просто перетащить мышью прямо по кадру — точка привязки и отступы подставятся сами.");
     const chosenPos = w.position || "left-bottom";
@@ -4197,6 +4311,18 @@
     $("wx-bar-on").checked = w.show_bar !== false;
     $("wx-time-on").checked = !!w.show_time;
     $("wx-eq-on").checked = !!w.show_eq;
+    $("wx-lyrics-on").checked = !!w.show_lyrics;
+    $("wx-lyrics-opts").hidden = !w.show_lyrics;
+    $("wx-lyrics-wrap").checked = w.lyrics_wrap !== false;
+    const lyrFs = Number.isFinite(w.lyrics_font_scale) && w.lyrics_font_scale > 0 ? w.lyrics_font_scale : 100;
+    const lyrBw = Number.isFinite(w.lyrics_box_scale) && w.lyrics_box_scale > 0 ? w.lyrics_box_scale : 100;
+    const lyrOff = Number.isFinite(w.lyrics_offset_ms) ? w.lyrics_offset_ms : 0;
+    $("wx-lyrics-fs").value = lyrFs;
+    $("wx-lyrics-fs-val").textContent = lyrFs + "%";
+    $("wx-lyrics-bw").value = lyrBw;
+    $("wx-lyrics-bw-val").textContent = lyrBw + "%";
+    $("wx-lyrics-off").value = lyrOff;
+    $("wx-lyrics-off-val").textContent = fmtLyrOff(lyrOff);
     $("wx-own-on").checked = w.show_own !== false;
     $("wx-pause-on").checked = !!w.hide_on_pause;
 
@@ -4319,19 +4445,10 @@
     if (e.key === "Enter") $("ban-add").click();
   };
 
-  // Мастер первой настройки: показать ещё раз по просьбе. Сам мастер живёт в
-  // setup.js — здесь только кнопка.
-  const again = $("setup-again");
-  if (again) {
-    again.onclick = () => {
-      if (window.srSetupOpen) window.srSetupOpen();
-      else say(I18N.t("Мастер настройки не загрузился — перезапусти приложение"), true);
-    };
-  }
-
   // ── сборка ─────────────────────────────────────────────────────────
 
   let lastState = null;
+  $("preflight-open").onclick = () => window.openStreamCheck(() => lastState && !document.body.classList.contains("stale") ? {steps:steps(lastState), paused:lastState.paused} : null);
 
   function render(s) {
     lastState = s;
@@ -4357,7 +4474,7 @@
     // Позиция трека намеренно выброшена из подписи: она меняется каждые
     // несколько секунд, а перерисовывать из-за неё всю карточку — значит
     // мигать ею и сбивать собственный отсчёт полосы.
-    draw("stage", sig([nowKey(s.now), s.spotify, s.twitch, s.connections,
+    draw("stage", sig([nowKey(s.now), s.paused, s.spotify, s.twitch, s.connections,
                        s.last_played && s.last_played.at]), () => renderStage(s));
     // Перемотка в Spotify не меняет ни трек, ни подпись — значит карточку не
     // перерисуют. Но время после неё другое, и полосу надо переставить.
@@ -4365,7 +4482,7 @@
     // Живой образец в редакторе виджета идёт за настоящим треком: сменился
     // трек, встал на паузу — образец делает то же самое.
     if (wxSource === "live" && wxApi) {
-      const key = s.now ? nowKey(s.now) + "|" + !!s.now.paused : "";
+      const key = s.now ? nowKey(s.now) + "|" + !!s.now.paused + "|" + s.now.position_ms + "|" + s.now.cover_url : "";
       if (key !== wxLiveKey) { wxLiveKey = key; wxApi.track(wxNow()); wxLiveNote(); }
     }
     draw("orders", sig([s.queue, s.paused, s.twitch.reward_title,
@@ -4404,11 +4521,11 @@
     if (tb) tb.textContent = s.now ? trackLine(s.now.artist, s.now.title) : "";
 
     // Заголовок вкладки — тоже часть панели: стример держит её в фоне.
-    document.title = s.now
+    document.title = "PlayCrowd · " + (s.now
       ? trackLine(s.now.artist, s.now.title)
       : s.queue.length > 0
         ? I18N.t("{n} в очереди · Заказ музыки", { n: s.queue.length })
-        : I18N.t("Заказ музыки");
+        : I18N.t("Заказ музыки"));
   }
 
   // ── язык ───────────────────────────────────────────────────────────
@@ -4461,6 +4578,7 @@
     .then((r) => r.text())
     .then((svg) => { $("sprite").innerHTML = svg; });
 
+  window.addEventListener("sr-setup-closed", loadConfig);
   loadConfig();
   connect();
 })();

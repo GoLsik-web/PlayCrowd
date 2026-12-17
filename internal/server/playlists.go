@@ -495,7 +495,9 @@ func (s *Server) approvePlaylist(ctx context.Context, id, actor string) (pending
 		// с ним не дойдёт, поэтому берём свой.
 		rctx, rcancel := context.WithTimeout(s.baseContext(), 20*time.Second)
 		defer rcancel()
-		s.refundPlaylist(rctx, p, "из плейлиста не удалось сыграть ни один трек")
+		if !s.refundPlaylist(rctx, p, "из плейлиста не удалось сыграть ни один трек") {
+			return p, 0, errs.New(errs.TwitchRefund, "Плейлист снят. Возврат баллов пока не подтверждён.")
+		}
 		s.modLog(actor, "одобрил плейлист, но играть нечего", p.Title)
 		return p, 0, errs.New(errs.PlaylistEmpty,
 			"Из этого плейлиста не удалось поставить ни один трек. Баллы вернул.")
@@ -509,12 +511,15 @@ func (s *Server) approvePlaylist(ctx context.Context, id, actor string) (pending
 	if p.RedemptionID != "" {
 		// Свой срок: исходный мог выйти, пока ставились треки.
 		fctx, fcancel := context.WithTimeout(s.baseContext(), 20*time.Second)
+		s.recordAction(p.rewardItem(), true)
+		defer s.activeActions.Delete(p.RedemptionID)
 		err := s.twitch.FulfillRedemption(fctx, p.RewardID, p.RedemptionID)
 		fcancel()
 		if err != nil {
 			s.log.Warn("не отметил плейлист выполненным", "ошибка", err)
 		} else {
 			s.state.SetRedemptionStatus(p.RedemptionID, app.OrderFulfilled)
+			s.finishRefund(p.RedemptionID)
 		}
 	}
 
@@ -603,25 +608,22 @@ func (s *Server) rejectPlaylist(ctx context.Context, id, actor string) (pendingP
 		return pendingPlaylist{}, err
 	}
 
-	s.refundPlaylist(ctx, p, "плейлист не одобрили")
+	if !s.refundPlaylist(ctx, p, "плейлист не одобрили") {
+		s.modLog(actor, "отклонил плейлист, возврат ожидается", p.Title)
+		return p, errs.New(errs.TwitchRefund, "Плейлист снят. Возврат баллов пока не подтверждён.")
+	}
 	s.modLog(actor, "отклонил плейлист", p.Title+" от "+p.Requester)
 	s.state.Notify("info", i18n.F("%s отклонил плейлист «%s», баллы вернулись", actor, p.Title))
 	return p, nil
 }
 
-// refundPlaylist возвращает баллы за плейлист.
-func (s *Server) refundPlaylist(ctx context.Context, p pendingPlaylist, why string) {
-	if p.RedemptionID == "" {
-		return
-	}
-	if err := s.twitch.RefundRedemption(ctx, p.RewardID, p.RedemptionID); err != nil {
-		s.log.Error("не смог вернуть баллы за плейлист",
-			"зритель", p.Requester, "причина", why, "ошибка", err)
-		s.state.NotifyError(err)
-		return
-	}
-	s.log.Info("баллы за плейлист возвращены", "зритель", p.Requester, "причина", why)
-	s.state.SetRedemptionStatus(p.RedemptionID, app.OrderRefunded)
+func (p pendingPlaylist) rewardItem() queue.Item {
+	return queue.Item{Source: queue.SourcePoints, Requester: p.Requester, RewardID: p.RewardID, RedemptionID: p.RedemptionID}
+}
+func (s *Server) refundPlaylist(ctx context.Context, p pendingPlaylist, why string) bool {
+	item := p.rewardItem()
+	s.recordAction(item, false)
+	return s.refundRecorded(ctx, item, why)
 }
 
 // playlistRewardHint — что ответить зрителю, который кинул плейлист в награду

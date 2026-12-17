@@ -45,8 +45,8 @@ import (
 // отсчитывает у себя, между ответами, — от двух секунд вместо одной человек
 // не заметит ничего, кроме того, что Spotify перестал ругаться.
 const (
-	ownPollFast = 2 * time.Second
-	ownPollSlow = 6 * time.Second
+	ownPollFast = 500 * time.Millisecond
+	ownPollSlow = 1 * time.Second
 
 	// ownPollCalm — шаг после того, как Spotify пожаловался на частоту.
 	// Держится десять минут (calmFor в internal/spotify), потом сам
@@ -54,18 +54,50 @@ const (
 	ownPollCalm = 15 * time.Second
 )
 
+// wakeOwn будит цикл опроса SMTC сразу после нажатия «следующий»/«предыдущий»/«пауза»,
+// чтобы новый трек появился в панели и OBS за ~150–200 мс вместо ожидания таймера.
+func (s *Server) wakeOwn(delay time.Duration) {
+	ch := s.ownWake
+	if ch == nil {
+		return
+	}
+	fire := func() {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	if delay <= 0 {
+		fire()
+		return
+	}
+	time.AfterFunc(delay, fire)
+}
+
 // watchOwnPlayback держит в состоянии то, что стример слушает сам.
 func (s *Server) watchOwnPlayback(ctx context.Context) {
 	// Состояние опроса живёт здесь, в единственной горутине, которая его
 	// читает и меняет. Полями сервера оно быть не должно: к ним лезут
 	// обработчики панели из десятка других горутин.
 	var w ownWatch
+	if s.ownWake == nil {
+		s.ownWake = make(chan struct{}, 1)
+	}
 
 	for {
+		step := s.pollStep()
+		if !w.panelAt.IsZero() && step > ownPollSlow {
+			step = ownPollSlow
+		}
+		timer := time.NewTimer(step)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-time.After(s.pollStep()):
+		case <-s.ownWake:
+			timer.Stop()
+			s.pollOwn(ctx, &w)
+		case <-timer.C:
 			// Заодно переставляем шаг проверки играющего заказа: он живёт в
 			// плеере и сам про жалобы Spotify не знает.
 			s.applyPollStep()
@@ -198,8 +230,10 @@ type ownWatch struct {
 	// и когда оно у нас впервые появилось. Spotify из Microsoft Store
 	// обновляет его редко; пока число не меняется, а музыка играет,
 	// досчитываем сами от этой отметки.
-	panelPos int
-	panelAt  time.Time
+	panelPos     int
+	panelBase    int
+	panelRunning bool
+	panelAt      time.Time
 }
 
 // forget сбрасывает всё, что знали про трек. Время последнего запроса по сети
@@ -293,7 +327,11 @@ func (s *Server) pollOwn(ctx context.Context, w *ownWatch) {
 	w.forget()
 	w.track = spotifyapp.Track{}
 
-	if time.Since(w.remote) < ownRefreshWidget {
+	refresh := ownRefreshWidget
+	if s.own() != nil && !s.spotify.RecentlyLimited() {
+		refresh = 15 * time.Second
+	}
+	if time.Since(w.remote) < refresh {
 		// Между редкими запросами ничего не трогаем: мигать в кадре нечем.
 		// Но если только что играл трек из программы Spotify, а теперь она
 		// молчит, — тишину показать надо сразу.
@@ -328,10 +366,13 @@ func (s *Server) pollOwnLocal(ctx context.Context, w *ownWatch, track spotifyapp
 	// Пока музыка стоит на паузе, точку отсчёта двигаем вместе с часами —
 	// тогда положение остаётся там, где остановились. Иначе полоса в панели
 	// продолжала бы ехать по стоящему треку и добралась бы до конца.
-	if s.ownPaused.Load() && !w.at.IsZero() {
+	if w.now != nil && w.now.Paused != s.ownPaused.Load() {
+		if !w.now.Paused {
+			w.pos += int(time.Since(w.at).Milliseconds())
+		}
+		w.now.Paused = !w.now.Paused
 		w.at = time.Now()
 	}
-
 	s.setOwn(w.playing(track))
 }
 
@@ -383,6 +424,8 @@ func (s *Server) fetchOwnDetails(ctx context.Context, w *ownWatch, track spotify
 		CoverURL:   cover,
 		DurationMs: st.Item.DurationMs,
 	}
+	s.ownPaused.Store(!st.IsPlaying)
+	w.now.Paused = !st.IsPlaying
 	w.pos, w.at = st.ProgressMs, time.Now()
 }
 
@@ -403,7 +446,10 @@ func (w *ownWatch) playing(track spotifyapp.Track) *app.NowPlaying {
 	}
 
 	now := *w.now
-	now.PositionMs = w.pos + int(time.Since(w.at)/time.Millisecond)
+	now.PositionMs = w.pos
+	if !now.Paused {
+		now.PositionMs += int(time.Since(w.at) / time.Millisecond)
+	}
 	if now.DurationMs > 0 && now.PositionMs > now.DurationMs {
 		now.PositionMs = now.DurationMs
 	}
@@ -434,7 +480,7 @@ func (s *Server) pollOwnRemote(ctx context.Context) {
 		s.log.Debug("не прочитал, что играет у стримера", "ошибка", err)
 		return
 	}
-	if !ok || st == nil || st.Item == nil || !st.IsPlaying {
+	if !ok || st == nil || st.Item == nil {
 		s.setOwn(nil)
 		return
 	}
@@ -455,6 +501,7 @@ func (s *Server) pollOwnRemote(ctx context.Context) {
 		Artist:     artist,
 		CoverURL:   cover,
 		PositionMs: st.ProgressMs,
+		Paused:     !st.IsPlaying,
 		DurationMs: st.Item.DurationMs,
 	})
 }
@@ -480,21 +527,54 @@ func (s *Server) notePause() {
 
 // setOwn запоминает свою музыку и рассылает состояние.
 //
-// Рассылаем на каждый опрос, а не только при смене трека, и вот почему:
-// вместе с треком едет его позиция, а по ней страницы заводят свой отсчёт
-// времени. Без регулярной рассылки только что открытая панель получала
-// позицию той давности, когда трек начался, и полоса вставала не на своё
-// место. Дёргаться от этого нечему: и панель, и виджет сверяют, что именно
-// изменилось, и лишнего не перерисовывают.
+// При быстрой смене треков или регулярном опросе SMTC НЕ дёргаем тяжёлый
+// syncPlayback (чтение SQLite очереди + 4 рассылки WS), если трек, пауза,
+// обложка, длительность и позиция не изменились заметно. Меняем только Now!
 func (s *Server) setOwn(now *app.NowPlaying) {
 	s.mu.Lock()
-	had := s.ownNow != nil
+	prev := s.ownNow
+	elapsed := time.Since(s.ownSampleAt)
+	heartbeat := time.Since(s.ownSentAt) >= 10*time.Second
 	s.ownNow = now
-	s.mu.Unlock()
+	s.ownSampleAt = time.Now()
 
-	// Тишина, которая была тишиной и осталась, — единственный случай, когда
-	// рассылать нечего.
-	if now == nil && !had {
+	if now == nil && prev == nil {
+		s.mu.Unlock()
+		return
+	}
+	if now != nil && prev != nil &&
+		prev.Title == now.Title &&
+		prev.Artist == now.Artist &&
+		prev.Paused == now.Paused &&
+		prev.CoverURL == now.CoverURL &&
+		prev.DurationMs == now.DurationMs {
+		// Позицию панель и виджет досчитывают сами; шлём обновление только
+		// при явной перемотке/рассинхроне (> 2.5с) или раз в 10с.
+		diff := now.PositionMs - prev.PositionMs
+		if !now.Paused {
+			diff -= int(elapsed.Milliseconds())
+		}
+		if diff < 0 {
+			diff = -diff
+		}
+		if (now.Paused && diff == 0) || (!now.Paused && !heartbeat && diff < 500) {
+			s.mu.Unlock()
+			return
+		}
+	}
+	s.ownSentAt = time.Now()
+	s.mu.Unlock()
+	// Если заказа сейчас нет, достаточно обновить только Now в state —
+	// без лишнего чтения очереди из SQLite и тройных рассылок.
+	if s.player == nil || s.player.Now() == nil {
+		out := now
+		if out != nil && s.ownPaused.Load() {
+			held := *out
+			held.Paused = true
+			out = &held
+		}
+		s.noteLastPlayed(fromOwn(out))
+		s.state.SetNow(out)
 		return
 	}
 	s.syncPlayback()
@@ -533,10 +613,12 @@ func (s *Server) pollOwnPanel(ctx context.Context, w *ownWatch) bool {
 	seen, ok, err := s.readPanel()
 	if err != nil {
 		// Не поломка, из-за которой стоит беспокоить человека: панель — это
-		// удобство, а не работа приложения. Но в лог надо, иначе «почему-то
-		// перестало показывать паузу» будет неразбираемо.
+		// удобство, а не работа приложения. Если SMTC уже работал и просто
+		// не успел ответить за 600 мс на переходе трека — НЕ проваливаемся
+		// в тяжёлый сетевой опрос Spotify (10с), а спокойно перечитаем на
+		// следующем тике через 500 мс.
 		s.log.Debug("системная панель управления медиа не ответила", "ошибка", err)
-		return false
+		return !w.track.Empty()
 	}
 	if !ok || strings.TrimSpace(seen.Title) == "" {
 		return false
@@ -559,21 +641,28 @@ func (s *Server) pollOwnPanel(ctx context.Context, w *ownWatch) bool {
 		w.forget()
 		w.track = track
 	}
+	if w.cover == "" {
+		if cached := s.cachedOwnCover(track); cached != "" {
+			w.cover = cached
+		}
+	}
 
 	pos := seen.PositionMs
 	if seen.PositionMs != w.panelPos || w.panelAt.IsZero() {
-		w.panelPos, w.panelAt = seen.PositionMs, time.Now()
-	} else if seen.Playing() {
-		pos = w.panelPos + int(time.Since(w.panelAt).Milliseconds())
+		w.panelPos, w.panelBase, w.panelAt = seen.PositionMs, seen.PositionMs, time.Now()
+	} else {
+		pos = w.panelBase
+		if w.panelRunning {
+			pos += int(time.Since(w.panelAt).Milliseconds())
+		}
 		if seen.DurationMs > 0 && pos > seen.DurationMs {
 			pos = seen.DurationMs
 		}
-	} else {
-		// На паузе время стоит — и отметку двигаем вместе с ним, иначе после
-		// паузы досчёт прибавил бы всё время, что музыка стояла.
-		w.panelAt = time.Now()
+		if w.panelRunning != seen.Playing() {
+			w.panelBase, w.panelAt = pos, time.Now()
+		}
 	}
-
+	w.panelRunning = seen.Playing()
 	now := &app.NowPlaying{
 		Provider:   "spotify",
 		Source:     app.SourceOwn,
@@ -585,28 +674,66 @@ func (s *Server) pollOwnPanel(ctx context.Context, w *ownWatch) bool {
 		CoverURL:   w.cover,
 	}
 
-	// Обложка — единственное, чего в панели Windows нет в готовом виде
-	// (она отдаёт картинку потоком, а это отдельная возня с COM). Спрашиваем
-	// её у Spotify один раз на трек и запоминаем.
+	// Сначала сразу отдаём новый трек и точную позицию в панель и OBS —
+	// сетевой поиск обложки не имеет права тормозить смену трека и тайминг.
+	s.setOwn(now)
+
+	// Обложка — единственное, чего в панели Windows нет в готовом виде.
+	// В реальной работе качаем её в фоне с небольшой паузой (450мс), чтобы
+	// при быстром пролистывании треков не запускать десятки лишних запросов
+	// и не гоняться друг за другом.
 	if w.cover == "" && w.coverTries < ownCoverTries && time.Now().After(w.coverNext) && s.wantCover() {
 		w.coverTries++
 		w.coverNext = time.Now().Add(ownCoverRetry)
-		url := ""
-		if s.spotify.Connected() {
-			url = s.fetchOwnCover(ctx, seen.Title)
+		gen := s.ownCoverGen.Add(1)
+		fetchAndApply := func(delay time.Duration) {
+			if delay > 0 {
+				t := time.NewTimer(delay)
+				select {
+				case <-t.C:
+				case <-s.baseContext().Done():
+					t.Stop()
+					return
+				}
+				if s.ownCoverGen.Load() != gen {
+					return
+				}
+			}
+			bgCtx, cancel := context.WithTimeout(s.baseContext(), 6*time.Second)
+			defer cancel()
+			url := ""
+			if s.spotify != nil && s.spotify.Connected() {
+				url = s.fetchOwnCover(bgCtx, seen.Title)
+			}
+			if s.ownCoverGen.Load() != gen {
+				return
+			}
+			if url == "" {
+				url = coverLookup(bgCtx, seen.Artist, seen.Title)
+			}
+			if s.ownCoverGen.Load() != gen {
+				return
+			}
+			if url != "" {
+				s.storeOwnCover(track, url)
+				if cur := s.own(); cur != nil && strings.EqualFold(cur.Title, seen.Title) && strings.EqualFold(cur.Artist, seen.Artist) && cur.CoverURL == "" {
+					upd := *cur
+					upd.CoverURL = url
+					s.setOwn(&upd)
+				}
+			}
 		}
-		// Spotify не ответил (лежит обход) или не знает трек — ищем
-		// обложку в открытых каталогах по названию и артисту.
-		if url == "" {
-			url = coverLookup(ctx, seen.Artist, seen.Title)
-		}
-		if url != "" {
-			w.cover = url
-			now.CoverURL = url
+		if s.panelTrack != nil {
+			// В unit-тестах выполняем синхронно, чтобы проверки без sleep видели запрос.
+			fetchAndApply(0)
+			if cached := s.cachedOwnCover(track); cached != "" {
+				w.cover = cached
+			}
+		} else {
+			go fetchAndApply(450 * time.Millisecond)
 		}
 	}
 
-	s.setOwn(now)
 	return true
 }
 
@@ -671,7 +798,8 @@ func (s *Server) wantCover() bool {
 	if s.panels.Load() > 0 {
 		return true
 	}
-	return s.cfg.Get().Widget.ShowArt
+	w := s.cfg.Get().Widget
+	return w.ShowArt || w.Magic || w.CoverBg
 }
 
 // fetchOwnCover спрашивает у Spotify обложку играющего трека.
@@ -698,4 +826,20 @@ func (s *Server) fetchOwnCover(ctx context.Context, title string) string {
 		return ""
 	}
 	return st.Item.Album.Images[0].URL
+}
+
+func (s *Server) cachedOwnCover(track spotifyapp.Track) string {
+	s.ownCoverMu.Lock()
+	defer s.ownCoverMu.Unlock()
+	if track.Same(s.ownCoverTrack) {
+		return s.ownCoverURL
+	}
+	return ""
+}
+
+func (s *Server) storeOwnCover(track spotifyapp.Track, url string) {
+	s.ownCoverMu.Lock()
+	s.ownCoverTrack = track
+	s.ownCoverURL = url
+	s.ownCoverMu.Unlock()
 }

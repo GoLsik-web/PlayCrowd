@@ -10,6 +10,7 @@ import (
 
 	"songrequest/internal/app"
 	"songrequest/internal/config"
+	"songrequest/internal/queue"
 	"songrequest/internal/twitch"
 	"songrequest/internal/youtube"
 )
@@ -264,5 +265,34 @@ func TestThresholdsComeFromConfig(t *testing.T) {
 
 	if m := orderMatch(t, srv, r.ID); m.State != app.MatchUncertain {
 		t.Fatalf("при завышенном пороге совпадение должно быть неточным, а оно %q", m.State)
+	}
+}
+
+func TestVideoRescueWithoutBrowser(t *testing.T) {
+	for _, tc := range []struct {
+		title, artist string
+		ms            int
+		want          bool
+	}{
+		{"Song", "Band", 180000, true}, {"Song (Live)", "Band", 180000, false}, {"Song", "Other", 180000, false}, {"Song", "Band", 225000, false},
+	} {
+		srv, _ := newTestServer(t, nil, spotifySearchStub(track("ok", tc.title, tc.artist, tc.ms, 80)))
+		item := queue.Item{Provider: "youtube", Artist: "Channel", Title: "Band - Song (Official Music Video)", URI: "https://www.youtube.com/watch?v=hZEPgjqOhS8", DurationMs: 180000, Requester: "viewer", RedemptionID: "r"}
+		next, ok := srv.rescue(context.Background(), item)
+		if ok != tc.want || ok && (next.URI != "spotify:track:ok" || next.Requester != "viewer" || next.RedemptionID != "r" || next.Provider != "spotify") {
+			t.Errorf("%+v => %+v %v", tc, next, ok)
+		}
+	}
+}
+
+func TestGuestVideoChannelDoesNotReplaceArtist(t *testing.T) {
+	srv, _ := newTestServer(t, nil, spotifySearchStub(track("queen", "Bohemian Rhapsody", "Queen", 354000, 95)))
+	srv.oembed = func(context.Context, string) (*youtube.Track, error) {
+		return &youtube.Track{Artist: "Queen Official", Title: "Queen – Bohemian Rhapsody (Official Video Remastered)"}, nil
+	}
+	r := placeOrder(srv, "https://youtu.be/fJ9rUzIMcZQ")
+	srv.resolveOrder(context.Background(), r)
+	if m := orderMatch(t, srv, r.ID); m.TrackID != "queen" || m.State != app.MatchFound {
+		t.Fatal(m)
 	}
 }

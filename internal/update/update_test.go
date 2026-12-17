@@ -237,3 +237,17 @@ func TestFromZipPicksOnlyOurExe(t *testing.T) {
 		t.Fatal("чужой .exe принят за программу")
 	}
 }
+
+func TestPlayCrowdReleaseNames(t *testing.T) {
+	for _, name := range []string{"PlayCrowd.exe", "PlayCrowd-RC4.exe", "bin/PLAYCROWD-0.64.exe", "songrequest.exe"} {
+		if _, err := fromZip(zipOf(t, name, "mpv.exe")); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if !ourName("playcrowd-0.64.0-rc.4.zip") || ourName("playcrowdtools.exe") {
+		t.Fatal("release name")
+	}
+	if _, err := fromZip(zipOf(t, "PlayCrowd.exe", "songrequest.exe")); err == nil {
+		t.Fatal("ambiguous archive")
+	}
+}

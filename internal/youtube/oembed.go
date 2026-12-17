@@ -27,7 +27,18 @@ func OEmbed(ctx context.Context, link string) (*Track, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	client := http.DefaultClient
+	if px := desktopProxy(); px != "" {
+		if base, ok := http.DefaultTransport.(*http.Transport); ok {
+			if endpoint, e := url.Parse(px); e == nil {
+				tr := base.Clone()
+				tr.Proxy = http.ProxyURL(endpoint)
+				defer tr.CloseIdleConnections()
+				client = &http.Client{Transport: tr}
+			}
+		}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, errs.Wrap(errs.YouTubeBadResponse, "YouTube не ответил на вопрос о ролике.", err)
 	}

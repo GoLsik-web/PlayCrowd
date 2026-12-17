@@ -275,3 +275,15 @@ func isElsewhereLink(text string) bool {
 	l, ok := links.Find(text)
 	return ok && (l.Kind == links.YouTube || l.Kind == links.VK || l.Kind == links.Yandex)
 }
+
+func (s *Server) handleYouTubeCheck(w http.ResponseWriter, r *http.Request) {
+	if s.youtube == nil || s.ytTools == nil || !s.ytTools.Ready() {
+		s.fail(w, errs.New(errs.YouTubeNoMpv, "Проигрыватель YouTube ещё не готов — подожди, пока он поставится."))
+		return
+	}
+	if err := s.youtube.CheckPlayback(r.Context()); err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}

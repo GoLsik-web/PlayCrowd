@@ -53,6 +53,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 // Status — что делает проигрыватель. Числа заданы самой Windows.
@@ -120,6 +122,7 @@ var (
 	procRoGetActivationFactory  = combase.NewProc("RoGetActivationFactory")
 	procWindowsCreateString     = combase.NewProc("WindowsCreateString")
 	procWindowsDeleteString     = combase.NewProc("WindowsDeleteString")
+	copyWinRTBuffer             = windows.NewLazySystemDLL("kernel32.dll").NewProc("RtlMoveMemory")
 	procWindowsGetStringRawBuff = combase.NewProc("WindowsGetStringRawBuffer")
 )
 
@@ -184,28 +187,35 @@ const (
 
 	// IGlobalSystemMediaTransportControlsSessionTimelineProperties:
 	// StartTime, EndTime, MinSeekTime, MaxSeekTime, Position, LastUpdatedTime.
-	mTimelineEndTime  = firstMethod + 1
-	mTimelinePosition = firstMethod + 4
+	mTimelineEndTime     = firstMethod + 1
+	mTimelinePosition    = firstMethod + 4
+	mTimelineLastUpdated = firstMethod + 5
 
 	// IGlobalSystemMediaTransportControlsSessionPlaybackInfo:
 	// Controls, PlaybackStatus, ...
 	mPlaybackStatus = firstMethod + 1
 )
 
-// call зовёт метод по его номеру в таблице.
-func call(this uintptr, index int, args ...uintptr) uintptr {
-	if this == 0 {
-		return uintptr(syscall.EINVAL)
-	}
-	vtbl := *(**[128]uintptr)(unsafe.Pointer(this))
-	all := append([]uintptr{this}, args...)
-	ret, _, _ := syscall.SyscallN(vtbl[index], all...)
+// WinRT возвращает адрес интерфейса. Храним его типизированным до Release.
+type comObject struct{ vtable *[128]uintptr }
+
+// call передаёт адреса выходных параметров через SyscallN. Они должны
+// оставаться действительными при росте стека внутри обёртки.
+//
+//go:uintptrescapes
+func call(this *comObject, index int, args ...uintptr) uintptr {
+	if this == nil || this.vtable == nil {
+		return 0x80004003
+	} // E_POINTER
+	all := append([]uintptr{uintptr(unsafe.Pointer(this))}, args...)
+	ret, _, _ := syscall.SyscallN(this.vtable[index], all...)
+	runtime.KeepAlive(this)
 	return ret
 }
 
-func release(this uintptr) {
-	if this != 0 {
-		call(this, 2) // Release
+func release(this *comObject) {
+	if this != nil {
+		call(this, 2)
 	}
 }
 
@@ -251,11 +261,13 @@ func (h hstring) text() string {
 	if ptr == 0 || n == 0 {
 		return ""
 	}
-	return syscall.UTF16ToString(unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), n))
+	buf := make([]uint16, n)
+	copyWinRTBuffer.Call(uintptr(unsafe.Pointer(&buf[0])), ptr, uintptr(n)*2)
+	return syscall.UTF16ToString(buf)
 }
 
 // getString читает строковое свойство и сразу убирает за собой.
-func getString(this uintptr, method int) string {
+func getString(this *comObject, method int) string {
 	var h hstring
 	if hr := call(this, method, uintptr(unsafe.Pointer(&h))); failed(hr) {
 		return ""
@@ -271,15 +283,16 @@ func getString(this uintptr, method int) string {
 // Опросом, а не обработчиком события: обработчик пришлось бы собирать как
 // объект COM с рукописной таблицей методов, а это тот род кода, в котором
 // ошибка роняет приложение целиком. Здешние вызовы отвечают за миллисекунды.
-func await(op uintptr) (uintptr, error) {
-	if op == 0 {
-		return 0, errors.New("асинхронный вызов ничего не вернул")
+func await[T *comObject | uint8](op *comObject) (T, error) {
+	var result T
+	if op == nil {
+		return result, errors.New("асинхронный вызов ничего не вернул")
 	}
 	defer release(op)
 
-	var info uintptr
+	var info *comObject
 	if hr := call(op, 0, uintptr(unsafe.Pointer(&iidAsyncInfo)), uintptr(unsafe.Pointer(&info))); failed(hr) {
-		return 0, hrError("не спросил состояние вызова", hr)
+		return result, hrError("не спросил состояние вызова", hr)
 	}
 	defer release(info)
 
@@ -287,28 +300,30 @@ func await(op uintptr) (uintptr, error) {
 		started   = 0
 		completed = 1
 	)
-	deadline := time.Now().Add(5 * time.Second)
+	// Здоровый WinRT SMTC отвечает за 1–15 мс. При быстром пролистывании треков
+	// Spotify иногда подвисает на 5 секунд — ждать столько на единственном потоке
+	// COM нельзя, иначе все следующие Read/Control встают в пробку.
+	deadline := time.Now().Add(600 * time.Millisecond)
 	for {
 		var status int32
 		if hr := call(info, mAsyncInfoStatus, uintptr(unsafe.Pointer(&status))); failed(hr) {
-			return 0, hrError("не прочитал состояние вызова", hr)
+			return result, hrError("не прочитал состояние вызова", hr)
 		}
 		if status != started {
 			if status != completed {
-				return 0, fmt.Errorf("Windows не выполнила вызов (состояние %d)", status)
+				return result, fmt.Errorf("Windows не выполнила вызов (состояние %d)", status)
 			}
 			break
 		}
 		if time.Now().After(deadline) {
-			return 0, errors.New("Windows не ответила вовремя")
+			return result, errors.New("Windows не ответила вовремя")
 		}
 		// Пауза короткая: обычно хватает первой же проверки.
 		time.Sleep(time.Millisecond)
 	}
 
-	var result uintptr
 	if hr := call(op, mAsyncGetResults, uintptr(unsafe.Pointer(&result))); failed(hr) {
-		return 0, hrError("не забрал итог вызова", hr)
+		return result, hrError("не забрал итог вызова", hr)
 	}
 	return result, nil
 }
@@ -355,6 +370,7 @@ func start() {
 		}
 		ready <- nil
 
+		defer resetManager()
 		for j := range queue {
 			now, err := j.do()
 			j.done <- result{now, err}
@@ -378,55 +394,90 @@ func run(do func() (Now, error)) (Now, error) {
 
 // ── сама работа ──────────────────────────────────────────────────────
 
-// manager добывает у Windows управляющего сеансами.
-//
-// Берём его заново на каждый запрос. Держать про запас можно, но объект живёт
-// в COM и переживает засыпание компьютера, смену пользователя и перезапуск
-// проигрывателя хуже, чем свежий: цена вопроса — доля миллисекунды.
-func manager() (uintptr, error) {
+// Только поток очереди run владеет ссылкой на менеджер Windows.
+// Сеанс выбирается заново даже при смене проигрывателя без перезапуска.
+var sharedManager *comObject
+var managerSince time.Time
+
+func resetManager() {
+	if sharedManager != nil {
+		release(sharedManager)
+		sharedManager = nil
+	}
+}
+
+func currentSession(want func(string) bool) (*comObject, string, error) {
+	if time.Since(managerSince) >= 15*time.Minute {
+		resetManager()
+	}
+	for attempt := 0; ; attempt++ {
+		if sharedManager == nil {
+			m, err := manager()
+			if err != nil {
+				return nil, "", err
+			}
+			if m == nil {
+				return nil, "", ErrNoSession
+			}
+			sharedManager = m
+			managerSince = time.Now()
+		}
+		session, app, err := pick(sharedManager, want)
+		if err == nil || errors.Is(err, ErrNoSession) {
+			return session, app, err
+		}
+		resetManager()
+		// Повторяем только чтение списка, никогда саму команду.
+		if attempt > 0 {
+			return nil, "", err
+		}
+	}
+}
+
+func manager() (*comObject, error) {
 	name, err := newHString(classSessionManager)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer name.free()
 
-	var statics uintptr
+	var statics *comObject
 	hr, _, _ := procRoGetActivationFactory.Call(uintptr(name),
 		uintptr(unsafe.Pointer(&iidSessionManagerStatics)), uintptr(unsafe.Pointer(&statics)))
 	if failed(hr) {
-		return 0, hrError("Windows не дала доступ к панели управления медиа", hr)
+		return nil, hrError("Windows не дала доступ к панели управления медиа", hr)
 	}
 	defer release(statics)
 
-	var op uintptr
+	var op *comObject
 	if hr := call(statics, mStaticsRequestAsync, uintptr(unsafe.Pointer(&op))); failed(hr) {
-		return 0, hrError("не запросил список проигрывателей", hr)
+		return nil, hrError("не запросил список проигрывателей", hr)
 	}
-	return await(op)
+	return await[*comObject](op)
 }
 
 // pick находит сеанс подходящего проигрывателя.
 //
 // Возвращает и сам сеанс, и его имя: имя потом попадает в лог, а по логу
 // разбираются чужие машины, где Spotify может называться иначе.
-func pick(mgr uintptr, want func(string) bool) (uintptr, string, error) {
-	var list uintptr
+func pick(mgr *comObject, want func(string) bool) (*comObject, string, error) {
+	var list *comObject
 	if hr := call(mgr, mManagerGetSessions, uintptr(unsafe.Pointer(&list))); failed(hr) {
-		return 0, "", hrError("не прочитал список проигрывателей", hr)
+		return nil, "", hrError("не прочитал список проигрывателей", hr)
 	}
-	if list == 0 {
-		return 0, "", ErrNoSession
+	if list == nil {
+		return nil, "", ErrNoSession
 	}
 	defer release(list)
 
 	var size uint32
 	if hr := call(list, mVectorSize, uintptr(unsafe.Pointer(&size))); failed(hr) {
-		return 0, "", hrError("не посчитал проигрыватели", hr)
+		return nil, "", hrError("не посчитал проигрыватели", hr)
 	}
 
 	for i := uint32(0); i < size; i++ {
-		var session uintptr
-		if hr := call(list, mVectorGetAt, uintptr(i), uintptr(unsafe.Pointer(&session))); failed(hr) || session == 0 {
+		var session *comObject
+		if hr := call(list, mVectorGetAt, uintptr(i), uintptr(unsafe.Pointer(&session))); failed(hr) || session == nil {
 			continue
 		}
 		app := getString(session, mSessionSourceAppID)
@@ -435,7 +486,7 @@ func pick(mgr uintptr, want func(string) bool) (uintptr, string, error) {
 		}
 		release(session)
 	}
-	return 0, "", ErrNoSession
+	return nil, "", ErrNoSession
 }
 
 // Read спрашивает Windows, что играет.
@@ -444,13 +495,7 @@ func pick(mgr uintptr, want func(string) bool) (uintptr, string, error) {
 // Второе значение — нашёлся ли подходящий.
 func Read(want func(app string) bool) (Now, bool, error) {
 	now, err := run(func() (Now, error) {
-		mgr, err := manager()
-		if err != nil {
-			return Now{}, err
-		}
-		defer release(mgr)
-
-		session, app, err := pick(mgr, want)
+		session, app, err := currentSession(want)
 		if err != nil {
 			return Now{}, err
 		}
@@ -459,9 +504,9 @@ func Read(want func(app string) bool) (Now, bool, error) {
 		out := Now{App: app}
 
 		// Название и артист — асинхронный вызов, всё остальное обычный.
-		var op uintptr
+		var op *comObject
 		if hr := call(session, mSessionMediaProperties, uintptr(unsafe.Pointer(&op))); !failed(hr) {
-			if props, err := await(op); err == nil && props != 0 {
+			if props, err := await[*comObject](op); err == nil && props != nil {
 				out.Title = getString(props, mPropsTitle)
 				out.Artist = getString(props, mPropsArtist)
 				out.Album = getString(props, mPropsAlbumTitle)
@@ -470,17 +515,34 @@ func Read(want func(app string) bool) (Now, bool, error) {
 		}
 
 		var status int32
-		var info uintptr
-		if hr := call(session, mSessionPlaybackInfo, uintptr(unsafe.Pointer(&info))); !failed(hr) && info != 0 {
+		var info *comObject
+		if hr := call(session, mSessionPlaybackInfo, uintptr(unsafe.Pointer(&info))); !failed(hr) && info != nil {
 			call(info, mPlaybackStatus, uintptr(unsafe.Pointer(&status)))
 			release(info)
 		}
 		out.Status = Status(status)
 
-		var timeline uintptr
-		if hr := call(session, mSessionTimeline, uintptr(unsafe.Pointer(&timeline))); !failed(hr) && timeline != 0 {
-			out.PositionMs = ticksToMs(readTicks(timeline, mTimelinePosition))
-			out.DurationMs = ticksToMs(readTicks(timeline, mTimelineEndTime))
+		var timeline *comObject
+		if hr := call(session, mSessionTimeline, uintptr(unsafe.Pointer(&timeline))); !failed(hr) && timeline != nil {
+			posMs := ticksToMs(readTicks(timeline, mTimelinePosition))
+			durMs := ticksToMs(readTicks(timeline, mTimelineEndTime))
+			// Windows SMTC обновляет Position редко (при старте/перемотке/паузе),
+			// запоминая момент обновления в LastUpdatedTime (100-нс тики от 1601-01-01 UTC).
+			// Пока трек играет, досчитываем прошедшее с этого момента время.
+			if out.Status == StatusPlaying {
+				if updatedTicks := readTicks(timeline, mTimelineLastUpdated); updatedTicks > 116444736000000000 {
+					unixNs := (updatedTicks - 116444736000000000) * 100
+					updatedAt := time.Unix(0, unixNs)
+					if elapsed := time.Since(updatedAt); elapsed > 0 && elapsed < 10*time.Minute {
+						posMs += int(elapsed.Milliseconds())
+					}
+				}
+			}
+			if durMs > 0 && posMs > durMs {
+				posMs = durMs
+			}
+			out.PositionMs = posMs
+			out.DurationMs = durMs
 			release(timeline)
 		}
 		return out, nil
@@ -507,37 +569,31 @@ func Control(want func(app string) bool, cmd Cmd) error {
 	}
 
 	_, err := run(func() (Now, error) {
-		mgr, err := manager()
-		if err != nil {
-			return Now{}, err
-		}
-		defer release(mgr)
-
-		session, _, err := pick(mgr, want)
+		session, _, err := currentSession(want)
 		if err != nil {
 			return Now{}, err
 		}
 		defer release(session)
 
-		var op uintptr
+		var op *comObject
 		if hr := call(session, method, uintptr(unsafe.Pointer(&op))); failed(hr) {
 			return Now{}, hrError("проигрыватель не принял команду", hr)
 		}
 		// Итог — «получилось или нет». Сам ответ нам не нужен: если
 		// проигрыватель откажется, это будет видно по тому, что ничего не
 		// изменилось, а гадать за него мы всё равно не станем.
-		res, err := await(op)
+		_, err = await[uint8](op)
 		if err != nil {
 			return Now{}, err
 		}
-		_ = res
+
 		return Now{}, nil
 	})
 	return err
 }
 
 // readTicks читает время из свойства. Windows меряет его сотнями наносекунд.
-func readTicks(this uintptr, method int) int64 {
+func readTicks(this *comObject, method int) int64 {
 	var ticks int64
 	if hr := call(this, method, uintptr(unsafe.Pointer(&ticks))); failed(hr) {
 		return 0

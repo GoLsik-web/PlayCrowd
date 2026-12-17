@@ -67,13 +67,46 @@ func defaultPort() int {
 	if flavor == "" {
 		return 0 // берём из настроек, как раньше
 	}
+	if flavor == "pc8" {
+		return 9003
+	}
+	if flavor == "pc7" {
+		return 9002
+	}
+	if flavor == "pc6" {
+		return 9001
+	}
+	if flavor == "pc5" {
+		return 8999
+	}
+	if flavor == "pc4" {
+		return 8998
+	}
+	if flavor == "pc3" {
+		return 8997
+	}
+	if flavor == "pc2" {
+		return 8996
+	}
+	if flavor == "pc1" {
+		return 8995
+	}
+	if flavor == "rc3" {
+		return 8994
+	}
+	if flavor == "rc2" {
+		return 8993
+	}
+	if flavor == "rc1" {
+		return 8992
+	}
 	return 8991
 }
 
 // windowTitle — заголовок окна и подпись значка возле часов. Название
 // переводится по текущему языку, к нему добавляется пометка пробной сборки.
 func windowTitle() string {
-	t := i18n.T("Заказ музыки")
+	t := "PlayCrowd"
 	if flavor != "" {
 		t += " · " + flavor
 	}

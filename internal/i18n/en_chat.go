@@ -4,6 +4,18 @@ package i18n
 // панели о том, что сделали из чата.
 func init() {
 	register(map[string]string{
+		"Не удалось проверить лимит заказов. Попробуй ещё раз.":                       "Could not check the request limit. Try again.",
+		"Очередь очищена. Возврат баллов не подтверждён: %s. Проверь награды Twitch.": "Queue cleared. Unconfirmed refunds for %s. Check Twitch rewards.",
+		"Удалено заказов: %d. Возвратов баллов: %d.":                                  "Requests removed: %d. Points refunds: %d.",
+		"Очередь очищена. Часть возвратов ещё не подтверждена.":                       "Queue cleared. Some refunds are still unconfirmed.",
+		"Заказ %s уже выполнен на Twitch. Баллы не возвращены.":                       "Request by %s already fulfilled on Twitch. Points were not refunded.",
+		"Не удалось проверить статус награды.":                                        "Could not verify the redemption status.",
+		". Запрошен возврат баллов.":                                                  ". Points refund requested.",
+		" Повторный заказ без списания баллов.":                                       " This replay costs no extra points.",
+		"@%s, %s. Возврат баллов пока не подтверждён.":                                "@%s, %s. Points refund has not yet been confirmed.",
+		"Плейлист снят. Возврат баллов пока не подтверждён.":                          "Playlist removed. Points refund is pending.",
+		"Проверка обновления не пройдена. Текущая версия сохранена.":                  "Update verification failed. Your current version has been kept.",
+		"Режим изменён локально. Проверь доступность награды на Twitch.":              "Local state changed. Check the reward on Twitch.",
 		// commands.go
 		"@%s, очередь очистить не вышло — посмотри в приложении":                          "@%s, couldn't clear the queue — check the app",
 		"Очередь очищена, баллы вернулись":                                                "Queue cleared, points refunded",

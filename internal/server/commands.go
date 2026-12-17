@@ -132,7 +132,7 @@ func isChatCommand(text, prefix string) bool {
 
 // onChat разбирает сообщение из чата.
 func (s *Server) onChat(msg twitch.ChatMessage) {
-	s.telegramChat(msg)
+
 	cfg := s.cfg.Get()
 	prefix := cfg.CommandPrefix
 	if prefix == "" {
@@ -223,12 +223,17 @@ func (s *Server) onChat(msg twitch.ChatMessage) {
 		s.cmdHold(ctx, actor, false)
 
 	case "очистить", "clear":
-		if err := s.clearQueue(ctx, true, actor); err != nil {
+		result, err := s.clearQueue(ctx, true, actor)
+		if err != nil {
 			s.log.Warn("не очистил очередь", "ошибка", err)
 			s.say(ctx, i18n.F("@%s, очередь очистить не вышло — посмотри в приложении", actor))
 			return
 		}
-		s.say(ctx, i18n.T("Очередь очищена, баллы вернулись"))
+		if !result.OK {
+			s.say(ctx, i18n.T("Очередь очищена. Часть возвратов ещё не подтверждена."))
+			return
+		}
+		s.say(ctx, i18n.F("Удалено заказов: %d. Возвратов баллов: %d.", result.Removed, result.Refunded))
 
 	case "бан", "ban":
 		s.cmdBan(ctx, actor, args)
@@ -237,7 +242,10 @@ func (s *Server) onChat(msg twitch.ChatMessage) {
 		s.cmdUnban(ctx, actor, args)
 
 	case "стоп", "стопзаказы", "stop":
-		s.setOrdersPaused(ctx, true)
+		if err := s.setOrdersPaused(ctx, true); err != nil {
+			s.say(ctx, errText(err))
+			return
+		}
 		s.modLog(actor, "остановил приём заказов", "")
 		// Прямо говорим, чего эта команда НЕ делает. Именно на этом месте
 		// люди спотыкались чаще всего: писали «!стоп», ожидая, что музыка
@@ -246,7 +254,10 @@ func (s *Server) onChat(msg twitch.ChatMessage) {
 			prefix+cmdName("пауза", "pause")))
 
 	case "старт", "start":
-		s.setOrdersPaused(ctx, false)
+		if err := s.setOrdersPaused(ctx, false); err != nil {
+			s.say(ctx, errText(err))
+			return
+		}
 		s.modLog(actor, "возобновил приём заказов", "")
 		s.say(ctx, i18n.T("Заказы снова принимаются"))
 
@@ -428,7 +439,11 @@ func (s *Server) skipOnAir(ctx context.Context, actor string) {
 		s.say(ctx, i18n.T("Не жду конца трека канала, включаю заказ"))
 		return
 	}
-	s.say(ctx, i18n.F("Скипнул: %s", trackLine(res.Item))+refundTail(res.Refunded))
+	msg := i18n.F("Скипнул: %s", trackLine(res.Item))
+	if res.RefundRequested {
+		msg += i18n.T(". Запрошен возврат баллов.")
+	}
+	s.say(ctx, msg)
 }
 
 // skipAt убирает заказ по номеру из «!очередь».
@@ -497,7 +512,7 @@ func (s *Server) takeOutOfQueue(ctx context.Context, actor string, item queue.It
 		s.say(ctx, "@"+actor+", "+errText(err))
 		return
 	}
-	s.say(ctx, i18n.F("Убрал из очереди: %s", trackLine(item))+refundTail(item.RedemptionID != ""))
+	s.say(ctx, i18n.F("Убрал из очереди: %s", trackLine(item))+refundTail(item.CanRefund()))
 }
 
 // cmdUndoSkip возвращает в очередь то, что скипнули последним.
@@ -551,7 +566,7 @@ func (s *Server) cmdUndoSkip(ctx context.Context, actor string) {
 
 	tail := ""
 	if item.RedemptionID != "" {
-		tail = i18n.T(" Баллы уже вернулись, так что этот раз бесплатно.")
+		tail = i18n.T(" Повторный заказ без списания баллов.")
 	}
 	s.say(ctx, i18n.F("Вернул в начало очереди: %s (скипнул %s).", trackLine(item), who)+tail)
 }
@@ -704,7 +719,7 @@ func (s *Server) cmdRemove(ctx context.Context, actor string, args []string) {
 		s.say(ctx, "@"+actor+", "+errText(err))
 		return
 	}
-	s.say(ctx, i18n.F("Удалил: %s", trackLine(item))+refundTail(item.RedemptionID != ""))
+	s.say(ctx, i18n.F("Удалил: %s", trackLine(item))+refundTail(item.CanRefund()))
 }
 
 func (s *Server) cmdBan(ctx context.Context, actor string, args []string) {

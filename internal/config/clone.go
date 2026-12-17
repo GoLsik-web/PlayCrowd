@@ -18,10 +18,13 @@ func (c Config) Clone() Config {
 	out.RejectKeywords = slices.Clone(c.RejectKeywords)
 	out.TunnelBad = maps.Clone(c.TunnelBad)
 	out.Widget.Tweaks = maps.Clone(c.Widget.Tweaks)
+	out.Widget.Media.Layers = maps.Clone(c.Widget.Media.Layers)
+	out.Widget.StyleOpts = maps.Clone(c.Widget.StyleOpts)
 	out.Widget.SceneStyles = maps.Clone(c.Widget.SceneStyles)
 	if c.Widget.Styles != nil {
 		out.Widget.Styles = make([]WidgetStyle, len(c.Widget.Styles))
 		for i, st := range c.Widget.Styles {
+			st.Media.Layers = maps.Clone(st.Media.Layers)
 			st.Tweaks = maps.Clone(st.Tweaks)
 			out.Widget.Styles[i] = st
 		}
@@ -40,8 +43,12 @@ func MergeJSON(base Config, data []byte) (Config, error) {
 		RejectKeywords json.RawMessage `json:"reject_keywords"`
 		TunnelBad      json.RawMessage `json:"tunnel_bad"`
 		Widget         *struct {
+			Media struct {
+				Layers json.RawMessage `json:"layers"`
+			} `json:"media"`
 			SceneStyles json.RawMessage `json:"scene_styles"`
 			Tweaks      json.RawMessage `json:"tweaks"`
+			StyleOpts   json.RawMessage `json:"style_opts"`
 			Styles      json.RawMessage `json:"styles"`
 		} `json:"widget"`
 	}
@@ -56,11 +63,17 @@ func MergeJSON(base Config, data []byte) (Config, error) {
 		out.TunnelBad = nil
 	}
 	if probe.Widget != nil {
+		if probe.Widget.Media.Layers != nil {
+			out.Widget.Media.Layers = nil
+		}
 		if probe.Widget.SceneStyles != nil {
 			out.Widget.SceneStyles = nil
 		}
 		if probe.Widget.Tweaks != nil {
 			out.Widget.Tweaks = nil
+		}
+		if probe.Widget.StyleOpts != nil {
+			out.Widget.StyleOpts = nil
 		}
 		if probe.Widget.Styles != nil {
 			out.Widget.Styles = nil

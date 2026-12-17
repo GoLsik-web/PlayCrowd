@@ -23,17 +23,17 @@ import (
 
 // ytRoute отдаёт посредника для YouTube. raise — поднять, если его нет.
 func (s *Server) ytRoute(ctx context.Context, raise bool) (socks, http string) {
-	if s.tunnel != nil {
-		if st := s.tunnel.Status(); st.On {
-			return st.Addr, s.tunnel.HTTPAddr()
-		}
-	}
 	s.ytTunnelMu.Lock()
 	defer s.ytTunnelMu.Unlock()
 	if s.ytTunnel != nil && s.ytTunnel.Alive() {
 		return s.ytTunnel.Addr(), s.ytTunnel.HTTPAddr()
 	}
 	if !raise {
+		if s.tunnel != nil {
+			if st := s.tunnel.Status(); st.On {
+				return st.Addr, s.tunnel.HTTPAddr()
+			}
+		}
 		return "", ""
 	}
 	return s.raiseYTTunnel(ctx)

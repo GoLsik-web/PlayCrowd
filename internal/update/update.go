@@ -14,12 +14,8 @@
 // ПОЧЕМУ GITHUB. Приложение и так качает оттуда yt-dlp, mpv и программу
 // обхода: дорога проверена, работает из России и не требует своего сервера.
 //
-// ЧЕГО ЗДЕСЬ НЕТ НАРОЧНО. Проверки подписи файла. Она имела бы смысл, если бы
-// мы могли отличить свою сборку от чужой, а для этого нужен сертификат
-// подписи кода — он платный и заводится на юридическое лицо. Вместо этого
-// защита проще и честнее: адрес выпуска берётся только из настроек, скачиваем
-// строго с github.com по https, и проверяем, что приехала настоящая программа
-// для Windows, а не страница с ошибкой.
+// Сборки с закреплённым ключом доверяют только подписанным обновлениям.
+// Подпись Ed25519 выпуска не заменяет Authenticode от Windows.
 package update
 
 import (
@@ -55,9 +51,11 @@ type Release struct {
 	// целиком, поэтому длину ограничиваем при показе, а не здесь.
 	Notes string
 	// URL — откуда качать файл, и как он называется.
-	URL  string
-	Name string
-	Size int64
+	URL          string
+	Name         string
+	Size         int64
+	SignatureURL string
+	Digest       string
 	// Zip — файл упакован, внутри нужно найти .exe.
 	Zip bool
 }
@@ -106,9 +104,10 @@ func Latest(ctx context.Context, repo string) (Release, error) {
 		Draft      bool   `json:"draft"`
 		Prerelease bool   `json:"prerelease"`
 		Assets     []struct {
-			Name string `json:"name"`
-			URL  string `json:"browser_download_url"`
-			Size int64  `json:"size"`
+			Name   string `json:"name"`
+			URL    string `json:"browser_download_url"`
+			Size   int64  `json:"size"`
+			Digest string `json:"digest"`
 		} `json:"assets"`
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
@@ -129,7 +128,7 @@ func Latest(ctx context.Context, repo string) (Release, error) {
 
 	// Ищем, что качать. Голый .exe лучше архива: его не надо распаковывать.
 	//
-	// Берём только файлы с именем songrequest*: к выпуску может быть приложено
+	// Берём только файлы PlayCrowd и songrequest: к выпуску может быть приложено
 	// что-то ещё (установщик mpv, утилита), и «первый попавшийся .exe» однажды
 	// подменил бы программу чужим файлом. Два подходящих — не гадаем, а
 	// отказываем: какой из них наш, решать не нам.
@@ -160,6 +159,14 @@ func Latest(ctx context.Context, repo string) (Release, error) {
 	if rel.URL == "" {
 		return Release{}, errs.New(errs.UpdateNoFile,
 			"В последнем выпуске на GitHub нет файла программы. Приложи к выпуску .exe или .zip со сборкой.")
+	}
+	for _, asset := range out.Assets {
+		if asset.Name == rel.Name {
+			rel.Digest = asset.Digest
+		}
+		if asset.Name == rel.Name+".sig" {
+			rel.SignatureURL = asset.URL
+		}
 	}
 	return rel, nil
 }
@@ -204,6 +211,9 @@ func Download(ctx context.Context, rel Release, dir string) (string, error) {
 		return "", errs.New(errs.UpdateDownload, "Файл обновления неправдоподобно большой.")
 	}
 
+	if err := verifyDownload(ctx, rel, raw); err != nil {
+		return "", errs.Wrap(errs.UpdateDownload, "Проверка обновления не пройдена. Текущая версия сохранена.", err)
+	}
 	if rel.Zip {
 		raw, err = fromZip(raw)
 		if err != nil {
@@ -396,7 +406,7 @@ func fromZip(raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, errs.Wrap(errs.UpdateDownload, "Архив выпуска не открылся.", err)
 	}
-	// Та же осторожность, что и с файлами выпуска: только songrequest*.exe и
+	// Та же осторожность, что и с файлами выпуска: только PlayCrowd*.exe или songrequest*.exe и
 	// ровно один.
 	var found *zip.File
 	for _, f := range r.File {
@@ -462,8 +472,10 @@ func client() *http.Client {
 // DefaultRepo — откуда берутся обновления, если в настройках пусто или мусор.
 const DefaultRepo = "GoLsik-web/songrequest"
 
-// ourName — имя файла похоже на нашу программу (songrequest*, в нижнем регистре).
-func ourName(low string) bool { return strings.HasPrefix(low, "songrequest") }
+// ourName — проверяет имя сборки PlayCrowd или songrequest в нижнем регистре.
+func ourName(low string) bool {
+	return strings.HasPrefix(low, "songrequest") || low == "playcrowd.exe" || low == "playcrowd.zip" || strings.HasPrefix(low, "playcrowd-")
+}
 
 // ReleasesPage — куда отправить человека, если обновиться само не вышло.
 //

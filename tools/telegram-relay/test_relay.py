@@ -6,7 +6,7 @@ import time
 import unittest
 import os
 from aiohttp.test_utils import TestClient,TestServer
-from relay import Relay
+from legacy_relay_fixture import Relay
 
 class RelayTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):

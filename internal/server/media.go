@@ -129,6 +129,12 @@ func (s *Server) handleMediaDelete(w http.ResponseWriter, r *http.Request) {
 	_ = os.Remove(filepath.Join(s.mediaDir(), name))
 	err := s.cfg.Update(func(c *config.Config) {
 		drop := func(m *config.WidgetMedia) {
+			for key, layer := range m.Layers {
+				if layer.Bg == name {
+					layer.Bg = ""
+					m.Layers[key] = layer
+				}
+			}
 			for _, ref := range []*string{&m.Bg, &m.Cover, &m.Fallback, &m.Sticker} {
 				if *ref == name {
 					*ref = ""

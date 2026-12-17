@@ -497,7 +497,10 @@ func (s *Server) telegramUpdate(ctx context.Context, c *tg.Client, cfg config.Te
 	case "pause", "play":
 		text = s.telegramControl(ctx, action)
 	case "open", "close":
-		s.setOrdersPaused(ctx, action == "close")
+		if err := s.setOrdersPaused(ctx, action == "close"); err != nil {
+			text = errText(err)
+			break
+		}
 		text = "Приём заказов открыт"
 		if action == "close" {
 			text = "Приём заказов закрыт"
@@ -512,10 +515,10 @@ func (s *Server) telegramUpdate(ctx context.Context, c *tg.Client, cfg config.Te
 			if parts[0] == "top" {
 				err = s.queue.MoveTop(id)
 			} else {
-				err = s.removeFromQueue(ctx, id, false, "Telegram")
+				err = s.removeFromQueue(ctx, id, true, "Telegram")
 			}
 			if err != nil {
-				text = "Заказ уже изменился или удалён. Обнови очередь."
+				text = errText(err)
 			} else {
 				s.syncPlayback()
 				text = s.telegramPanel()
@@ -533,7 +536,16 @@ func (s *Server) telegramUpdate(ctx context.Context, c *tg.Client, cfg config.Te
 			if i >= 10 {
 				break
 			}
-			_ = c.Call(ctx, "sendMessage", map[string]any{"chat_id": cfg.OwnerID, "text": fmt.Sprintf("%d. %s — %s · %s", i+1, item.Artist, item.Title, item.Requester), "reply_markup": map[string]any{"inline_keyboard": [][]map[string]string{{tgButton("Наверх", fmt.Sprintf("top:%d", item.ID)), tgButton("Убрать", fmt.Sprintf("remove:%d", item.ID))}}}}, nil)
+			if item.Waiting {
+				continue
+			}
+			label := "Убрать"
+			if item.Refundable {
+				label = "Снять и вернуть баллы"
+			} else if item.Source == "donation" {
+				label = "Снять без возврата денег"
+			}
+			_ = c.Call(ctx, "sendMessage", map[string]any{"chat_id": cfg.OwnerID, "text": fmt.Sprintf("%d. %s — %s · %s", i+1, item.Artist, item.Title, item.Requester), "reply_markup": map[string]any{"inline_keyboard": [][]map[string]string{{tgButton("Наверх", fmt.Sprintf("top:%d", item.ID)), tgButton(label, fmt.Sprintf("remove:%d", item.ID))}}}}, nil)
 		}
 	}
 }

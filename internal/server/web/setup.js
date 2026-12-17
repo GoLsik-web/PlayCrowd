@@ -133,9 +133,6 @@
 
   // ── шаги ───────────────────────────────────────────────────────────
   //
-  // Порядок не случайный: сначала обход, иначе вход в Spotify не пройдёт
-  // вовсе и человек упрётся в непонятную ошибку на первом же шаге.
-
   const host = location.host;
   // Адреса возврата берутся с сервера (/api/setup): он знает, на каком адресе
   // реально слушает. Здесь — только запасной вариант до ответа.
@@ -155,35 +152,67 @@
   };
   const widgetURL = `http://${host}/widget`;
 
-  const STEPS = [
-    // Язык — самым первым: дальше весь мастер уже на выбранном.
+  const accounts = [
     {
-      id: "lang",
-      name: "Язык / Language",
-      must: false,
-      noTag: true,
-      short: "Русский · English",
-      title: "Язык / Language",
-      why: "На каком языке показывать приложение. Поменять можно в любой момент в настройках.",
-      art: null,
-      body: () => `
-        <div class="preset-pick lang-pick" data-no-i18n>
-          <button data-act="lang" data-lang="ru" class="${en() ? "" : "on"}">Русский</button>
-          <button data-act="lang" data-lang="en" class="${en() ? "on" : ""}">English</button>
-        </div>
-        <div class="check" id="su-check"></div>`,
-      check: () => ({ ok: true, text: t("Язык: русский") }),
+      id: "spotify", name: "Spotify", title: "Подключить Spotify",
+      why: "Для управления музыкой нужен Premium. Вставь Client ID своего приложения Spotify. Секретный ключ не нужен.",
+      art: () => browserArt("developer.spotify.com/dashboard → Create app", `
+        ${fieldArt(30, 60, 260, "APP NAME", "Заказ музыки", false)}
+        ${fieldArt(30, 118, 260, "APP DESCRIPTION", "музыка по заказам зрителей", false)}
+        ${fieldArt(320, 60, 290, "REDIRECT URI  ← самое важное", redirectURI, true)}
+        ${buttonArt(320, 118, 70, "Add", true)}
+        <text x="400" y="136" font-family="Manrope" font-size="10" fill="${C.dim}">не нажмёшь Add — адрес не сохранится</text>
+        ${buttonArt(540, 170, 70, "Save", false)}
+        <text x="30" y="180" font-family="Manrope" font-size="10" fill="${C.dim}">☑ Web API</text>
+      `),
+      guide: () => `
+        <ol class="steps-list">
+          <li>${tt(`Открой <b>developer.spotify.com/dashboard</b> и войди
+              <b>тем же аккаунтом Spotify</b>, на котором у тебя Premium`)}</li>
+          <li>${tt(`Нажми <b>Create app</b>. Название и описание — любые`)}</li>
+          <li>${tt(`В поле <b>Redirect URI</b> вставь адрес выше и обязательно нажми
+              <b>Add</b> справа от поля`)}</li>
+          <li>${tt(`Поставь галочку <b>Web API</b>, согласись с условиями и нажми <b>Save</b>`)}</li>
+          <li>${tt(`Зайди в <b>Settings</b> приложения и скопируй <b>Client ID</b>.
+              <span class="quiet">Client secret не нужен — не показывай его никому.</span>`)}</li>
+        </ol>
+      `,
     },
+    {
+      id: "twitch", name: "Twitch", title: "Подключить Twitch",
+      why: "Вставь Client ID приложения Twitch. После подключения появится код для входа на сайт.",
+      art: () => browserArt("dev.twitch.tv/console/apps → Register Your Application", `
+        ${fieldArt(30, 60, 260, "NAME", "Заказ музыки", false)}
+        ${fieldArt(30, 118, 260, "CATEGORY", "Broadcasting Suite", false)}
+        ${fieldArt(320, 60, 290, "OAUTH REDIRECT URLS", "http://localhost", true)}
+        ${buttonArt(320, 118, 70, "Add", true)}
+        ${buttonArt(540, 170, 70, "Create", false)}
+        <text x="30" y="180" font-family="Manrope" font-size="10" fill="${C.dim}">Client Type: Public (если такого поля нет — ничего не делай)</text>
+      `),
+      guide: () => `
+        <ol class="steps-list">
+          <li>${tt(`Включи на аккаунте Twitch <b>двухфакторную защиту</b> — без неё Twitch не даст
+              зарегистрировать приложение. <span class="quiet">Настройки → Безопасность и приватность.</span>`)}</li>
+          <li>${tt(`Открой <b>dev.twitch.tv/console/apps</b> и нажми <b>Register Your Application</b>`)}</li>
+          <li>${tt(`Имя — любое, но уникальное на весь Twitch. Ругнётся «занято» — допиши свой ник`)}</li>
+          <li>${tt(`В <b>OAuth Redirect URLs</b> вставь адрес выше и нажми <b>Add</b>.
+              <span class="quiet">Приложению этот адрес не нужен, но поле обязательное.</span>`)}</li>
+          <li>${tt(`Category — <b>Broadcasting Suite</b>, Client Type — <b>Public</b>, капча,
+              <b>Create</b>`)}</li>
+          <li>${tt(`Нажми <b>Manage</b> у созданного приложения и скопируй <b>Client ID</b>.
+              <span class="quiet">Кнопку New Secret не трогай.</span>`)}</li>
+        </ol>
+      `,
+    },
+  ];
 
+  const extras = [
     {
       id: "tunnel",
       name: "Обход блокировок",
       // Англоязычным обход не нужен: Spotify у них работает напрямую.
-      hidden: () => en(),
-      must: () => tunnelNeeded(),
-      short: "ключ от VPN",
       title: "Обход блокировок",
-      why: "Spotify не отвечает приложениям из России. Вставь сюда ключ от своего VPN или ссылку на подписку — приложение само скачает всё нужное, переберёт серверы и оставит тот, через который Spotify работает. Отдельных программ запускать не надо.",
+      why: "Если Spotify недоступен из твоей сети, настрой подключение для приложения. Вставь сюда ключ от своего VPN или ссылку на подписку — приложение само скачает всё нужное, переберёт серверы и оставит тот, через который Spotify работает. Отдельных программ запускать не надо.",
       art: () => `<svg viewBox="0 0 640 150" role="img" aria-label="Схема: приложение ходит к Spotify через сервер обхода">
         <rect x="14" y="46" width="150" height="58" rx="12" fill="${C.raise}" stroke="${C.line}"/>
         <text x="89" y="72" text-anchor="middle" font-family="Manrope" font-size="12" fill="${C.ink}">Это приложение</text>
@@ -240,183 +269,10 @@
         return { ok: false, text: t("Обход пока не включён.") };
       },
     },
-
-    {
-      id: "spotify-id",
-      name: "Ключ Spotify",
-      must: true,
-      short: "Client ID",
-      title: "Spotify: свой ключ приложения",
-      why: "Spotify не разрешает чужим программам управлять твоей музыкой просто так. Нужен собственный ключ — Client ID. Заводится один раз, бесплатно, на том же аккаунте, где у тебя Premium.",
-      art: () => browserArt("developer.spotify.com/dashboard → Create app", `
-        ${fieldArt(30, 60, 260, "APP NAME", "Заказ музыки", false)}
-        ${fieldArt(30, 118, 260, "APP DESCRIPTION", "музыка по заказам зрителей", false)}
-        ${fieldArt(320, 60, 290, "REDIRECT URI  ← самое важное", redirectURI, true)}
-        ${buttonArt(320, 118, 70, "Add", true)}
-        <text x="400" y="136" font-family="Manrope" font-size="10" fill="${C.dim}">не нажмёшь Add — адрес не сохранится</text>
-        ${buttonArt(540, 170, 70, "Save", false)}
-        <text x="30" y="180" font-family="Manrope" font-size="10" fill="${C.dim}">☑ Web API</text>
-      `),
-      body: () => `
-        <ol class="steps-list">
-          <li>${tt(`Открой <b>developer.spotify.com/dashboard</b> и войди
-              <b>тем же аккаунтом Spotify</b>, на котором у тебя Premium`)}</li>
-          <li>${tt(`Нажми <b>Create app</b>. Название и описание — любые`)}</li>
-          <li>${tt(`В поле <b>Redirect URI</b> вставь строку ниже и обязательно нажми
-              <b>Add</b> справа от поля`)}</li>
-          <li>${tt(`Поставь галочку <b>Web API</b>, согласись с условиями и нажми <b>Save</b>`)}</li>
-          <li>${tt(`Зайди в <b>Settings</b> приложения и скопируй <b>Client ID</b>.
-              <span class="quiet">Client secret не нужен — не показывай его никому.</span>`)}</li>
-        </ol>
-        <div class="copyline">
-          <code>${esc(redirectURI)}</code>
-          <button class="s-btn" data-act="copy" data-text="${esc(redirectURI)}">Скопировать</button>
-        </div>
-        <label class="setup-field">
-          <span>Client ID Spotify</span>
-          <input type="text" id="su-spotify-id" spellcheck="false" autocomplete="off"
-                 placeholder="набор букв и цифр">
-        </label>
-        <div class="setup-acts">
-          <button class="s-btn key" data-act="save-spotify-id">Сохранить</button>
-        </div>
-        <div class="check" id="su-check"></div>`,
-      fill: (cfg) => { $("su-spotify-id").value = (cfg && cfg.spotify_client_id) || ""; },
-      check: (s, cfg) => cfg && cfg.spotify_client_id
-        ? { ok: true, text: t("Ключ сохранён.") }
-        : { ok: false, text: t("Ключ пока не вставлен.") },
-    },
-
-    {
-      id: "spotify-login",
-      name: "Вход в Spotify",
-      must: true,
-      short: "разрешить доступ",
-      title: "Spotify: вход",
-      why: "Теперь разреши приложению управлять твоим плеером. Откроется страница входа Spotify — если обход включён, она откроется прямо в окне программы и закроется сама.",
-      art: () => browserArt("accounts.spotify.com", `
-        <text x="320" y="86" text-anchor="middle" font-family="Unbounded, Manrope" font-size="14" fill="${C.ink}">Заказ музыки хочет:</text>
-        <text x="320" y="112" text-anchor="middle" font-family="Manrope" font-size="11" fill="${C.dim}">управлять воспроизведением · видеть, что играет</text>
-        ${buttonArt(270, 140, 100, "Agree", true)}
-      `, 190),
-      body: () => `
-        <ol class="steps-list">
-          <li>${tt(`Нажми <b>Подключить Spotify</b>`)}</li>
-          <li>${tt(`На странице Spotify нажми <b>Agree</b>`)}</li>
-          <li>${tt(`Окно закроется само, а здесь появится твой аккаунт`)}</li>
-        </ol>
-        <p class="why"><b>${t("Нужен Spotify Premium:")}</b> ${t("без него Spotify не даёт программам управлять плеером.")}</p>
-        ${!en() && !tunnelReady() ? `<p class="why warn">${t("Обход не включён. Из России страница входа Spotify может не открыться — включи обход (шаг «Обход блокировок») или свой VPN на время входа.")}</p>` : ""}
-        <div class="setup-acts">
-          <button class="s-btn key" data-act="spotify-login">Подключить Spotify</button>
-        </div>
-        <div class="check" id="su-check"></div>
-        <p class="why">${tt(`Не открылось или ругается на адрес возврата — вернись на шаг назад и
-          сверь <b>Redirect URI</b> в настройках приложения Spotify: он должен совпадать
-          до последнего знака.`)}</p>`,
-      check: (s) => s && s.spotify && s.spotify.connected
-        ? { ok: true, text: t("Spotify подключён") + (s.spotify.account ? ": " + s.spotify.account : "") }
-        : { ok: false, text: t("Вход пока не выполнен.") },
-    },
-
-    {
-      id: "twitch-id",
-      name: "Ключ Twitch",
-      must: true,
-      short: "Client ID",
-      title: "Twitch: свой ключ приложения",
-      why: "То же самое, что со Spotify, только на Twitch: нужен собственный Client ID. Заводится на том аккаунте, с которого ты стримишь.",
-      art: () => browserArt("dev.twitch.tv/console/apps → Register Your Application", `
-        ${fieldArt(30, 60, 260, "NAME", "Заказ музыки", false)}
-        ${fieldArt(30, 118, 260, "CATEGORY", "Broadcasting Suite", false)}
-        ${fieldArt(320, 60, 290, "OAUTH REDIRECT URLS", "http://localhost", true)}
-        ${buttonArt(320, 118, 70, "Add", true)}
-        ${buttonArt(540, 170, 70, "Create", false)}
-        <text x="30" y="180" font-family="Manrope" font-size="10" fill="${C.dim}">Client Type: Public (если такого поля нет — ничего не делай)</text>
-      `),
-      body: () => `
-        <ol class="steps-list">
-          <li>${tt(`Включи на аккаунте Twitch <b>двухфакторную защиту</b> — без неё Twitch не даст
-              зарегистрировать приложение. <span class="quiet">Настройки → Безопасность и приватность.</span>`)}</li>
-          <li>${tt(`Открой <b>dev.twitch.tv/console/apps</b> и нажми <b>Register Your Application</b>`)}</li>
-          <li>${tt(`Имя — любое, но уникальное на весь Twitch. Ругнётся «занято» — допиши свой ник`)}</li>
-          <li>${tt(`В <b>OAuth Redirect URLs</b> вставь строку ниже и нажми <b>Add</b>.
-              <span class="quiet">Приложению этот адрес не нужен, но поле обязательное.</span>`)}</li>
-          <li>${tt(`Category — <b>Broadcasting Suite</b>, Client Type — <b>Public</b>, капча,
-              <b>Create</b>`)}</li>
-          <li>${tt(`Нажми <b>Manage</b> у созданного приложения и скопируй <b>Client ID</b>.
-              <span class="quiet">Кнопку New Secret не трогай.</span>`)}</li>
-        </ol>
-        <div class="copyline">
-          <code>http://localhost</code>
-          <button class="s-btn" data-act="copy" data-text="http://localhost">Скопировать</button>
-        </div>
-        <label class="setup-field">
-          <span>Client ID Twitch</span>
-          <input type="text" id="su-twitch-id" spellcheck="false" autocomplete="off"
-                 placeholder="набор букв и цифр">
-        </label>
-        <div class="setup-acts">
-          <button class="s-btn key" data-act="save-twitch-id">Сохранить</button>
-        </div>
-        <div class="check" id="su-check"></div>`,
-      fill: (cfg) => { $("su-twitch-id").value = (cfg && cfg.twitch_client_id) || ""; },
-      check: (s, cfg) => cfg && cfg.twitch_client_id
-        ? { ok: true, text: t("Ключ сохранён.") }
-        : { ok: false, text: t("Ключ пока не вставлен.") },
-    },
-
-    {
-      id: "twitch-login",
-      name: "Вход в Twitch",
-      must: true,
-      short: "код на сайте",
-      title: "Twitch: вход по коду",
-      why: "Twitch пускает по короткому коду: приложение показывает код, ты вводишь его на сайте Twitch — с этого же компьютера или с телефона.",
-      art: () => `<svg viewBox="0 0 640 150" role="img" aria-label="Схема: код для входа в Twitch">
-        <rect x="1" y="1" width="638" height="148" rx="12" fill="${C.bg}" stroke="${C.line}"/>
-        <text x="320" y="46" text-anchor="middle" font-family="Manrope" font-size="11" fill="${C.dim}">открой адрес и введи код</text>
-        <text x="320" y="84" text-anchor="middle" font-family="Unbounded, Manrope" font-size="26" fill="${C.lime}" letter-spacing="4">WXYZ-7788</text>
-        <text x="320" y="112" text-anchor="middle" font-family="ui-monospace, Consolas, monospace" font-size="12" fill="${C.ink}">twitch.tv/activate</text>
-        <text x="320" y="134" text-anchor="middle" font-family="Manrope" font-size="10" fill="${C.dim}">код живёт полчаса · не успел — нажми «Подключить Twitch» ещё раз</text>
-      </svg>`,
-      body: () => `
-        <ol class="steps-list">
-          <li>${tt(`Нажми <b>Подключить Twitch</b>`)}</li>
-          <li>${tt(`Наверху панели появится крупный код и адрес рядом с ним`)}</li>
-          <li>${tt(`Открой адрес, введи код и нажми <b>Authorize</b>`)}</li>
-          <li>${tt(`Через несколько секунд код исчезнет сам`)}</li>
-        </ol>
-        <div class="setup-acts">
-          <button class="s-btn key" data-act="twitch-login">Подключить Twitch</button>
-        </div>
-        <div class="check" id="su-check"></div>`,
-      check: (s) => {
-        const tw = (s && s.twitch) || {};
-        if (tw.connected) {
-          return { ok: true, text: t("Twitch подключён") + (tw.channel ? ": " + tw.channel : "") };
-        }
-        // Код Twitch обычно показан крупной полосой наверху панели — но панель
-        // сейчас закрыта мастером, и человек его просто не увидит. Значит
-        // показываем здесь же.
-        if (tw.pending_code) {
-          return {
-            ok: false,
-            html: `<span>Открой <a href="${esc(tw.pending_url || "https://www.twitch.tv/activate")}"
-                     target="_blank" rel="noopener">${esc(tw.pending_url || "twitch.tv/activate")}</a>
-                   и введи код <b class="code-big">${esc(tw.pending_code)}</b></span>`,
-          };
-        }
-        return { ok: false, text: t("Вход пока не выполнен.") };
-      },
-    },
-
     {
       id: "reward",
       name: "Награда за баллы",
       // Канал без баллов награду не получит никогда — требовать её нечестно.
-      must: () => !noPoints(),
-      short: "как зритель заказывает",
       title: "Награда за баллы канала",
       why: "Приложение само создаст на твоём канале награду: зритель тратит баллы, пишет название трека — заказ прилетает сюда. Руками награду создавать нельзя: за чужую награду Twitch не даёт вернуть баллы, если трек не подошёл.",
       art: () => `<svg viewBox="0 0 640 150" role="img" aria-label="Схема: награда на канале">
@@ -461,12 +317,9 @@
           : t("Награды пока нет. Она появится сразу после подключения Twitch.") };
       },
     },
-
     {
       id: "playlist",
       name: "Запасной плейлист",
-      must: false,
-      short: "что играет в тишине",
       title: "Запасной плейлист",
       why: "Когда очередь заказов кончилась, приложение возвращает твою музыку туда, где ты её остановил. Если вернуть не вышло — включит вот этот плейлист, чтобы в эфире не повисла тишина.",
       art: null,
@@ -486,12 +339,9 @@
         ? { ok: true, text: (cfg.fallback_playlist_name ? t("Выбран: {name}", { name: cfg.fallback_playlist_name }) : t("Выбран плейлист")) }
         : { ok: false, text: t("Плейлист не выбран — можно и потом.") },
     },
-
     {
       id: "donations",
       name: "Донаты",
-      must: false,
-      short: "заказы за деньги",
       title: "Заказы за донат",
       why: "Кроме баллов канала, заказ можно принимать за донат. Работает с DonationAlerts, DonatePay и DonateX — настраивай те, которыми пользуешься, остальные оставь пустыми.",
       art: null,
@@ -538,14 +388,11 @@
           : { ok: false, text: t("Ничего не настроено — заказы будут только за баллы канала.") };
       },
     },
-
     {
       id: "widget",
       name: "Виджет в OBS",
       // Проверить отсюда, что адрес правда вставлен в OBS, нельзя — поэтому
       // шаг не требуем, а засчитываем по нажатию «Скопировать».
-      must: false,
-      short: "плашка в кадре",
       title: "Виджет: что играет — на экране",
       why: "Маленькая плашка в углу кадра: обложка, название, артист и кто заказал. Это не отдельная программа, а страница, которую отдаёт само приложение.",
       art: () => `<svg viewBox="0 0 640 210" role="img" aria-label="Схема: источник «Браузер» в OBS">
@@ -583,14 +430,11 @@
         ? { ok: true, text: t("Адрес скопирован — вставь его в OBS.") }
         : { ok: false, text: t("Скопируй адрес и добавь источник в OBS.") },
     },
-
     {
       id: "look",
       name: "Оформление виджета",
-      must: false,
-      short: "как плашка выглядит",
       title: "Оформление виджета",
-      why: "Семнадцать стилей, у каждого несколько окрасок. Стиль задаёт устройство плашки, окраска — только цвета. Меняется на лету: в OBS видно сразу, ничего перезапускать не надо.",
+      why: "Стиль задаёт устройство плашки, окраска — только цвета. Меняется на лету: в OBS видно сразу, ничего перезапускать не надо.",
       art: null,
       body: () => `
         <div class="preset-stage" id="su-stage">
@@ -620,9 +464,6 @@
     },
   ];
 
-  // steps — видимые шаги: часть прячется по языку (обход у англоязычных).
-  const steps = () => STEPS.filter((st) => !(st.hidden && st.hidden()));
-  const mustOf = (st) => (typeof st.must === "function" ? st.must() : st.must);
   const noPoints = () => {
     const tw = (state && state.twitch) || {};
     return !!(tw.connected && !tw.has_points);
@@ -633,9 +474,6 @@
   let state = null;      // снимок от панели
   let config = null;     // настройки
   let at = 0;            // на каком шаге стоим
-  let skipped = {};      // какие шаги пропущены
-  let done = {};         // какие сданы (по последней проверке)
-  let finished = false;  // дошли до экрана «готово»
   let copiedWidget = false;
   let open = false;
 
@@ -655,7 +493,9 @@
 
   async function saveConfig(patch) {
     try {
-      const current = await (await fetch("/api/config")).json();
+      const read = await fetch("/api/config");
+      if (!read.ok) throw new Error();
+      const current = await read.json();
       Object.assign(current, typeof patch === "function" ? patch(current) : patch);
       const r = await fetch("/api/config", {
         method: "POST",
@@ -687,190 +527,235 @@
 
   // ── рисование ──────────────────────────────────────────────────────
 
-  function railHTML() {
-    return steps().map((st, i) => {
-      const cls = [
-        "rail-step",
-        i === at && !finished ? "at" : "",
-        done[st.id] ? "ok" : "",
-        skipped[st.id] && !done[st.id] ? "skip" : "",
-      ].join(" ");
-      const mark = done[st.id] ? "✓" : skipped[st.id] ? "–" : String(i + 1);
-      return `<button class="${cls}" data-go="${i}">
-          <span class="mark">${mark}</span>
-          <span class="who"><b>${esc(t(st.name))}</b><i>${esc(t(st.short))}</i></span>
-        </button>`;
-    }).join("");
+  const current = () => extra ? extras.find(st => st.id === extra) : accounts[at];
+  const connected = st => !!state?.[st.id]?.connected;
+  const drafts = {};
+  let extra = "", waiting = "", switching = false;
+  function rememberID() {
+    for (const st of accounts) {
+      const field = $("su-" + st.id + "-id");
+      if (field) drafts[st.id] = field.value;
+    }
   }
 
-  function stepHTML(st) {
+  function accountHTML(st) {
+    const spotify = st.id === "spotify";
+    const site = spotify ? "https://developer.spotify.com/dashboard" : "https://dev.twitch.tv/console/apps";
+    const uri = spotify ? redirectURI : "http://localhost";
     return `
-      ${st.noTag ? "" : `<span class="tag ${mustOf(st) ? "must" : ""}">${mustOf(st) ? t("важный шаг") : t("можно потом")}</span>`}
-      <h1>${esc(t(st.title))}</h1>
-      <p class="why">${t(st.why)}</p>
-      ${st.art ? `<div class="scheme">${st.art()}</div>` : ""}
-      ${st.body()}
+      <div class="su-path">
+        ${accounts.map((service,i) => `<button data-go="${i}" aria-current="${at===i ? "step" : "false"}">
+          <span>${connected(service) ? "✓" : i+1}</span> ${service.name}</button>`).join('<i></i>')}
+      </div>
+      <h1>${esc(connected(st) ? st.name : t(st.title))}</h1>
+      ${spotify && !en() ? `<div id="su-region"><div><strong></strong><div></div></div><button type="button" class="s-btn" data-extra="tunnel">Настроить обход</button></div>` : ""}
+      <div id="su-entry">
+        <p class="why">${t(st.why)}</p>
+        <div class="su-label">
+          <label for="su-${st.id}-id">Client ID</label>
+          <a target="_blank" rel="noopener" href="${site}">${t("Получить Client ID")} ↗</a>
+        </div>
+        <div class="su-connect">
+          <input id="su-${st.id}-id" placeholder="${t("Вставь Client ID")}" autocomplete="off" spellcheck="false">
+          <button class="s-btn key" data-act="connect" id="su-connect">${t(st.title)}</button>
+        </div>
+        <details class="su-help">
+          <summary>${t("Где взять Client ID?")}</summary>
+          <div class="su-uri">
+            <span>${spotify ? "Redirect URI" : "OAuth Redirect URLs"}</span>
+            <div class="copyline"><code>${esc(uri)}</code>
+              <button class="s-btn" data-act="copy" data-text="${esc(uri)}">${t("Скопировать")}</button></div>
+          </div>
+          ${st.guide()}
+          <div class="scheme">${st.art()}</div>
+          <a href="${site}" target="_blank" rel="noopener">${t("Открыть кабинет разработчика")} ↗</a>
+        </details>
+      </div>
+      <div class="check" id="su-check" role="status" hidden></div>
+      <div id="su-reward-info" hidden></div>
+      <div class="su-options">
+
+        <details><summary>${t("Дополнительно")}</summary>
+          <div class="su-extras">${extras.filter(x=>x.id!=="tunnel" && x.id!=="reward").map(x=>`<button data-extra="${x.id}">${esc(t(x.name))}</button>`).join("")}</div>
+        </details>
+      </div>
       <div class="setup-foot">
-        ${at > 0 ? `<button class="ghost" data-act="back">${t("← назад")}</button>` : ""}
+        <button class="ghost" data-stream-demo>${t("Проверить на примере")}</button>
         <span class="spacer"></span>
-        <button class="ghost" data-act="skip">${mustOf(st) ? t("пропустить (вернусь потом)") : t("пропустить")}</button>
-        <button class="s-btn key" data-act="next" id="su-next">${t("Дальше")}</button>
+        <button class="ghost" data-act="skip" id="su-skip">${spotify ? t("Пропустить") : t("Настроить позже")}</button>
+        <button class="s-btn key" data-act="next" id="su-next" hidden>${spotify ? t("Дальше") + " → Twitch" : t("Открыть панель")}</button>
       </div>`;
   }
 
-  function doneHTML() {
-    // Необязательные шаги в «незакрытое» не попадают: это не долг.
-    const left = steps().filter((s) => !done[s.id] && mustOf(s));
-    return `<div class="setup-done">
-      <div class="tick">
-        <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor"
-             stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
-      </div>
-      <h1>${t("Готово")}</h1>
-      <p>${left.length === 0
-        ? t("Настроено всё. Можно включать стрим.")
-        : t("Осталось незакрытым: {list}. Это можно доделать в настройках или пройти мастер заново.",
-          { list: esc(left.map((s) => t(s.name)).join(", ")) })}</p>
-      <div class="copyline">
-        <code>${esc(widgetURL)}</code>
-        <button class="s-btn" data-act="copy" data-text="${esc(widgetURL)}">${t("Скопировать")}</button>
-      </div>
-      <div class="setup-acts" style="justify-content:center">
-        <button class="s-btn key" data-act="finish">${t("Открыть панель")}</button>
-        ${left.length ? `<button class="s-btn" data-act="go-left">${t("Вернуться к пропущенному")}</button>` : ""}
-      </div>
-    </div>`;
-  }
-
   function paint() {
-    const box = $("setup");
-    $("setup-rail-steps").innerHTML = railHTML();
+    const st = current();
     const card = $("setup-card");
-    if (at >= steps().length) at = steps().length - 1;
-    card.innerHTML = finished ? doneHTML() : stepHTML(steps()[at]);
-    card.classList.remove("out");
-    // Перезапуск появления: без сброса анимация второй раз не играет.
-    void card.offsetWidth;
-
-    const st = steps()[at];
-    if (!finished && st.fill) {
-      try { st.fill(config); } catch { /* поле могло не успеть появиться */ }
+    card.dataset.screen = st.id;
+    card.innerHTML = extra ? `
+      <button class="su-back" data-act="back">← ${accounts[at].name}</button>
+      <h1>${esc(t(st.title))}</h1>
+      <p class="why">${t(st.why)}</p>
+      ${st.body()}
+      ${st.art ? `<details class="su-help"><summary>${t("Показать пример")}</summary><div class="scheme">${st.art()}</div></details>` : ""}
+      <div class="setup-foot"><button class="s-btn" data-act="back">${t("Вернуться к настройке")}</button></div>` : accountHTML(st);
+    if (extra) st.fill?.(config);
+    else {
+      const field = $("su-" + st.id + "-id");
+      field.value = drafts[st.id] ?? config?.[st.id + "_client_id"] ?? "";
+      field.oninput = () => {
+        drafts[st.id] = field.value;
+        waiting = "";
+        $("su-check").dataset.bad = "";
+        refresh();
+      };
     }
-    $("setup-progress-line").style.width =
-      Math.round(((finished ? steps().length : at) / steps().length) * 100) + "%";
+    $("setup").querySelectorAll("[data-lang]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.lang===I18N.lang())));
+    $("setup").querySelector(".setup-body").scrollTop = 0;
     refresh();
-    box.querySelector(".setup-body").scrollTop = 0;
   }
 
-  // refresh пересчитывает живую проверку текущего шага. Зовётся на каждый
-  // снимок состояния: человек нажал кнопку в другом окне, вошёл в Spotify —
-  // и «Дальше» должно загореться само, без единого нажатия здесь.
   function refresh() {
-    if (finished) return;
-    checkAll();
-    const st = steps()[at];
-    const res = st.check(state, config) || { ok: false, text: "" };
-    done[st.id] = res.ok;
-
-    const line = $("su-check");
-    if (line) {
-      // Шаг сдан — старая ошибка больше не правда, стираем её.
-      if (res.ok) line.dataset.bad = "";
-      line.className = "check " + (res.ok ? "ok" : line.dataset.bad ? "bad" : "");
-      if (line.dataset.bad) {
-        line.textContent = line.dataset.bad;
-      } else if (res.html) {
-        // Разметка нужна ровно одному месту — коду для входа в Twitch, где
-        // рядом с кодом стоит ссылка. Всё остальное — простой текст.
-        line.innerHTML = res.html;
-      } else {
-        line.textContent = res.text || "";
-      }
-    }
-    const next = $("su-next");
-    if (next) {
-      next.disabled = false;
-      next.textContent = res.ok ? t("Дальше") : mustOf(st) ? t("Дальше (шаг не сдан)") : t("Дальше");
-      next.classList.toggle("key", res.ok);
-    }
-    $("setup-rail-steps").innerHTML = railHTML();
-  }
-
-  // checkAll прогоняет проверки всех шагов: иначе дорожка слева показывает
-  // галочки только у тех шагов, где человек уже побывал в этот раз.
-  function checkAll() {
-    for (const st of STEPS) {
-      try { done[st.id] = !!(st.check(state, config) || {}).ok; } catch { done[st.id] = false; }
-    }
-  }
-
-  // say пишет в строку проверки то, чего в снимке состояния нет: ошибку от
-  // ручки приложения или «жду ответа».
-  function say(text, bad) {
+    const st = current();
     const line = $("su-check");
     if (!line) return;
-    line.dataset.bad = bad ? text : "";
-    line.className = "check " + (bad ? "bad" : "ok");
-    line.textContent = text;
+    if (extra) {
+      const result = st.check?.(state,config);
+      if (result && !line.dataset.bad && !line.dataset.message) {
+        line.textContent = result.text || "";
+        line.className = "check" + (result.ok ? " ok" : "");
+      }
+      return;
+    }
+    const ok = connected(st);
+    const tw = state?.twitch || {};
+    const pending = st.id==="twitch" && !ok && tw.pending_code;
+    const field = $("su-" + st.id + "-id");
+    const btn = $("su-connect");
+    $("su-entry").hidden = ok;
+    const heading = $("setup-card").querySelector("h1");
+    const title = ok || pending ? st.name : t(st.title);
+    if (heading.textContent !== title) heading.textContent = title;
+    const tunnel = $("setup-card").querySelector('[data-extra="tunnel"]');
+    if (tunnel) {
+      const region = $("su-region");
+      const ready = tunnelReady();
+      const blocked = tunnelNeeded() && !ready;
+      region.hidden = ok && !blocked;
+      region.classList.toggle("blocked", blocked);
+      region.querySelector("strong").textContent = ready ? (state.tunnel.on ? "Обход включён" : "Обход наготове") :
+        blocked ? "Прямое подключение не удалось" : "Подключаешься из России?";
+      region.querySelector("strong + div").textContent = ready ? "Можно продолжить вход в Spotify." :
+        "Если Spotify недоступен, сначала настрой обход с ключом VPN. Если сайт открывается, продолжай ниже.";
+      tunnel.textContent = ready ? "Изменить обход" : "Настроить обход";
+    }
+    $("su-entry").classList.toggle("awaiting-code", Boolean(pending));
+    $("su-skip").hidden = ok || at === 1;
+    $("su-next").hidden = !ok;
+    btn.disabled = btn.classList.contains("busy") || !field.value.trim();
+    btn.textContent = pending ? t("Новый код") : t(st.title);
+    accounts.forEach((service,i)=>{
+      const mark = $("setup-card").querySelector('[data-go="'+i+'"] span');
+      const value = connected(service) ? "✓" : String(i+1);
+      if (mark && mark.textContent!==value) mark.textContent=value;
+    });
+    if (ok || pending) {
+      line.dataset.bad = "";
+      if (waiting===st.id) waiting = "";
+    }
+    if (ok) {
+      line.dataset.code = "";
+      line.className = "check ok";
+      const name = st.id==="spotify" ? state.spotify.account : tw.channel;
+      line.textContent = "✓ " + (st.id==="spotify" ? t("Spotify подключён") : t("Twitch подключён")) + (name ? " · " + name : "");
+    } else if (pending) {
+      const url = tw.pending_url || "https://www.twitch.tv/activate";
+      const code = `<b class="code-big">${esc(tw.pending_code)}</b><a href="${esc(url)}" target="_blank" rel="noopener">${t("Ввести код на Twitch")} ↗</a>`;
+      if (line.dataset.code!==tw.pending_code) {
+        line.innerHTML=code;
+        line.dataset.code=tw.pending_code;
+      }
+      line.className = "check su-code";
+    } else {
+      line.dataset.code="";
+      const message = line.dataset.bad || (waiting===st.id ? t("Подтверди вход и вернись сюда.") : "") || state?.[st.id]?.note || "";
+      line.className = "check" + (line.dataset.bad ? " bad" : "");
+      line.textContent=message;
+    }
+    line.hidden=!line.textContent;
+    const info=$("su-reward-info");
+    info.hidden=!ok;
+    if (ok) {
+      let content="";
+      if (st.id==="spotify") {
+        if (state.spotify.plan==="free") content=esc(t("Для управления музыкой нужен Spotify Premium."));
+      } else if (tw.channel && !tw.has_points) {
+        content=`${t("На канале нет баллов.")} <button data-extra="donations">${t("Настроить донаты")}</button>`;
+      } else if (tw.has_points) {
+        content=`${tw.reward_ready ? esc(tw.reward_title)+" · "+esc(t("{n} баллов",{n:tw.reward_cost})) : esc(tw.note||t("Проверяем награду Twitch…"))} <button data-extra="reward">${t("Настроить награду")}</button>`;
+      }
+      if (!content) info.hidden=true;
+      if (info.innerHTML!==content) info.innerHTML=content;
+    }
   }
 
-  function goto(i) {
-    const card = $("setup-card");
-    card.classList.add("out");
-    setTimeout(() => {
-      at = Math.max(0, Math.min(steps().length - 1, i));
-      finished = false;
-      paint();
-    }, 170);
+  function say(text,bad) {
+    const line=$("su-check");
+    if (!line) return;
+    line.hidden=false;
+    line.dataset.bad=bad ? text : "";
+    line.dataset.message=bad ? "" : text;
+    line.className="check "+(bad ? "bad" : "ok");
+    line.textContent=text;
   }
 
-  function finish(save) {
-    const card = $("setup-card");
-    card.classList.add("out");
-    setTimeout(() => { finished = true; paint(); }, 170);
-    if (save) post("/api/setup/done", { done: true }).catch(() => {});
+  function go(i, section="") {
+    if (switching) return;
+    rememberID();
+    at=i;
+    extra=section;
+    paint();
+  }
+
+  async function complete() {
+    if (switching) return;
+    switching=true;
+    try {
+      await post("/api/setup/done",{done:true});
+      close();
+    } catch (e) { say(e.message,true); }
+    finally { switching=false; }
   }
 
   function close() {
-    const box = $("setup");
+    for (const service of accounts) delete drafts[service.id];
+    open=false;
+    window.dispatchEvent(new Event("sr-setup-closed"));
+    const box=$("setup");
     box.classList.remove("on");
-    setTimeout(() => { box.hidden = true; open = false; }, 350);
+    box.hidden=true;
   }
 
-  // ── кнопки внутри шагов ────────────────────────────────────────────
-
   async function busy(btn, run) {
+    if (switching) return;
+    switching = true;
     btn.classList.add("busy");
     btn.disabled = true;
     try {
       await run();
     } catch (e) {
-      say(String((e && e.message) || e), true);
+      if (open && btn.isConnected) say(String((e && e.message) || e), true);
     } finally {
+      switching = false;
       btn.classList.remove("busy");
       btn.disabled = false;
     }
   }
 
   const acts = {
-    back: () => goto(at - 1),
-    skip: () => {
-      skipped[steps()[at].id] = true;
-      if (at === steps().length - 1) finish(true);
-      else goto(at + 1);
-    },
-    next: () => {
-      if (at === steps().length - 1) finish(true);
-      else goto(at + 1);
-    },
-    finish: () => { post("/api/setup/done", { done: true }).catch(() => {}); close(); },
-    // «Закрыть и настроить потом» — мастер не пройден, отмечать его
-    // пройденным нельзя: при следующем запуске он должен открыться снова.
-    close: () => close(),
-    "go-left": () => {
-      const i = steps().findIndex((s) => !done[s.id] && mustOf(s));
-      goto(i < 0 ? 0 : i);
-    },
+    back: () => go(at),
+    skip: () => at === 0 ? go(1) : complete(),
+    next: () => at === 0 ? go(1) : complete(),
+    close,
 
     copy: (btn) => copy(btn.dataset.text),
     "copy-widget": (btn) => {
@@ -881,6 +766,7 @@
 
     "tunnel-on": (btn) => busy(btn, async () => {
       const key = $("su-tunnel").value.trim();
+      if (!key && !state?.tunnel?.standby && !state?.tunnel?.on && !state?.tunnel?.has_key) { $("su-tunnel").focus(); throw new Error("Вставь ключ VPN или ссылку на подписку."); }
       say(t("Включаю обход… в первый раз это до пары минут."));
       const d = await post("/api/tunnel/on", key ? { key } : {});
       $("su-tunnel").value = "";
@@ -890,46 +776,28 @@
       refresh();
     }),
 
-    "save-spotify-id": (btn) => busy(btn, async () => {
-      const id = $("su-spotify-id").value.trim();
-      // Client ID у Spotify — ровно 32 знака из цифр и букв a–f. Secret
-      // выглядит так же, поэтому напоминаем про него в любом случае.
-      if (!/^[0-9a-f]{32}$/i.test(id)) {
-        say(t("Не похоже на Client ID: он из 32 знаков — цифры и латинские буквы a–f. Скопируй его заново из Settings."), true);
-        return;
+    connect: btn => busy(btn, async () => {
+      const service = accounts[at].id;
+      const field = $("su-"+service+"-id");
+      const id = field.value.trim();
+      const spotify = service === "spotify";
+      if (!(spotify ? /^[0-9a-f]{32}$/i : /^[a-z0-9]{20,40}$/i).test(id)) {
+        field.focus();
+        throw new Error(spotify
+          ? t("Не похоже на Client ID: он из 32 знаков — цифры и латинские буквы a–f. Скопируй его заново из Settings.")
+          : t("Не похоже на Client ID Twitch: это около 30 латинских букв и цифр. Скопируй его заново в Manage."));
       }
-      const ok = await saveConfig({ spotify_client_id: id });
-      say(ok ? t("Ключ сохранён. Если вход потом ругается «Invalid client», похоже, вставлен Client secret — нужен Client ID.") : t("Не смог сохранить."), !ok);
-      refresh();
-    }),
-
-    "spotify-login": (btn) => busy(btn, async () => {
-      const d = await post("/api/spotify/login", {});
-      // Приложение уже открыло страницу входа в своём окне (так бывает, когда
-      // работает обход) — второй раз открывать её в браузере нельзя: из
-      // России она там просто не загрузится, и человек решит, что сломалось.
-      if (!d.in_app) window.open(d.url, "_blank", "noopener");
-      say(t("Открыл страницу входа. Нажми там Agree и вернись сюда."));
-    }),
-
-    "save-twitch-id": (btn) => busy(btn, async () => {
-      const id = $("su-twitch-id").value.trim();
-      // У Twitch Client ID — около тридцати латинских букв и цифр без пробелов.
-      if (!/^[a-z0-9]{20,40}$/i.test(id)) {
-        say(t("Не похоже на Client ID Twitch: это около 30 латинских букв и цифр. Скопируй его заново в Manage."), true);
-        return;
-      }
-      const ok = await saveConfig({ twitch_client_id: id });
-      say(ok ? t("Ключ сохранён.") : t("Не смог сохранить."), !ok);
-      refresh();
-    }),
-
-    "twitch-login": (btn) => busy(btn, async () => {
-      await post("/api/twitch/login", {});
-      // Ничего не говорим сами: код придёт со следующим снимком состояния, и
-      // проверка шага покажет его вместе со ссылкой.
-      say("");
-      refresh();
+      field.readOnly = true;
+      $("su-check").dataset.bad = "";
+      try {
+        const key = service + "_client_id";
+        if (config[key] !== id && !await saveConfig({ [key]:id })) throw new Error(t("Не смог сохранить."));
+        if (!open || !btn.isConnected) return;
+        const login = await post("/api/"+service+"/login", {});
+        if (spotify && !login.in_app && login.url) window.open(login.url, "_blank", "noopener");
+        if (!connected(accounts[at])) waiting = service;
+        if (open && btn.isConnected) refresh();
+      } finally { field.readOnly = false; }
     }),
 
     "save-reward": (btn) => busy(btn, async () => {
@@ -970,10 +838,11 @@
     // Язык: сохраняем в настройки и сразу перерисовываем мастер. Названия
     // наград, оставленные по умолчанию, переводим вместе с языком.
     lang: (btn) => busy(btn, async () => {
+      rememberID();
       const l = btn.dataset.lang === "en" ? "en" : "ru";
       const names = [["reward_title", "Заказ трека", "Song Request"],
         ["playlist_reward_title", "Заказ плейлиста", "Playlist Request"]];
-      await saveConfig((cur) => {
+      const saved = await saveConfig((cur) => {
         const patch = { language: l };
         for (const [k, ru, enName] of names) {
           if (l === "en" && cur[k] === ru) patch[k] = enName;
@@ -981,6 +850,7 @@
         }
         return patch;
       });
+      if (!saved) throw new Error(t("Не смог сохранить."));
       if (window.I18N && !window.I18N.setLang(l) && open) paint();
     }),
 
@@ -1018,7 +888,14 @@
     } else {
       fallback();
     }
-    say(t("Скопировано: {text}", { text }));
+    if (extra) say(t("Скопировано: {text}", { text }));
+    else {
+      const button = $("setup-card").querySelector("[data-act=copy]");
+      if (button) {
+        button.textContent = t("Скопировано");
+        setTimeout(() => {button.textContent=t("Скопировать");},1800);
+      }
+    }
   }
 
   // ── плейлисты и оформление ─────────────────────────────────────────
@@ -1100,48 +977,40 @@
 
   // ── запуск ─────────────────────────────────────────────────────────
 
-  function openWizard(step) {
+  function openWizard() {
     const box = $("setup");
-    box.hidden = false;
     open = true;
-    at = step || 0;
-    finished = false;
-    // Появление отдельным кадром: без него переход не играет, потому что
-    // элемент только что был hidden.
-    requestAnimationFrame(() => box.classList.add("on"));
+    extra = "";
+    at = connected(accounts[0]) && !connected(accounts[1]) ? 1 : 0;
+    box.hidden = false;
+    requestAnimationFrame(() => { if(open) box.classList.add("on"); });
     paint();
   }
 
-  // Мастер можно позвать из панели («пройти настройку заново»).
   window.srSetupOpen = async () => {
     await loadConfig();
-    await post("/api/setup/done", { done: false }).catch(() => {});
-    skipped = {};
     copiedWidget = false;
-    openWizard(0);
+    openWizard();
   };
 
-  // Enter — «Дальше», Esc — закрыть. В выпадающем списке и на кнопке Enter
-  // остаётся своим: там он уже что-то значит.
-  document.addEventListener("keydown", (e) => {
-    if (!open || e.isComposing) return;
-    if (e.key === "Escape") { e.preventDefault(); close(); return; }
-    if (e.key !== "Enter") return;
-    const tag = (e.target && e.target.tagName) || "";
-    if (tag === "BUTTON" || tag === "SELECT" || tag === "TEXTAREA" || tag === "A") return;
-    e.preventDefault();
-    if (finished) acts.finish();
-    else acts.next();
+  document.addEventListener("keydown", e => {
+    if (!open || e.isComposing || document.querySelector("dialog[open]")) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (extra) go(at);
+      else close();
+    } else if (e.key === "Enter" && e.target.matches("#su-spotify-id, #su-twitch-id")) {
+      e.preventDefault();
+      $("su-connect").click();
+    }
   });
 
-  // Язык сменился (здесь или в панели) — перерисовываем открытый мастер.
-  if (window.I18N) window.I18N.onChange(() => { if (open) paint(); });
-
-  $("setup").addEventListener("click", (e) => {
-    const go = e.target.closest("[data-go]");
-    if (go) return goto(parseInt(go.dataset.go, 10));
-    const btn = e.target.closest("[data-act]");
+  if (window.I18N) window.I18N.onChange(() => { if (open) {rememberID();paint();} });
+  $("setup").addEventListener("click", e => {
+    const btn = e.target.closest("button");
     if (!btn) return;
+    if (btn.dataset.go !== undefined) return go(Number(btn.dataset.go));
+    if (btn.dataset.extra) return go(at,btn.dataset.extra);
     const run = acts[btn.dataset.act];
     if (run) run(btn);
   });
@@ -1162,7 +1031,7 @@
     }
 
     if (typeof window.srPageReady === "function") window.srPageReady();
-    if (!info.done) openWizard(0);
+    if (!info.done) openWizard();
   }
 
   boot();

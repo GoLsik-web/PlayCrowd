@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"songrequest/internal/app"
+	"songrequest/internal/errs"
 	"songrequest/internal/i18n"
 )
 
@@ -50,6 +52,9 @@ func (s *Server) catchUpRedemptions(ctx context.Context, rewardIDs []string) {
 	case <-time.After(3 * time.Second):
 	}
 
+	if !s.resumeRefunds(ctx, rewardIDs) {
+		return
+	}
 	inQueue := map[string]bool{}
 	if s.queue != nil {
 		if items, err := s.queue.List(); err == nil {
@@ -88,4 +93,66 @@ func (s *Server) catchUpRedemptions(ctx context.Context, rewardIDs []string) {
 			s.handleRedemption(r)
 		}
 	}
+}
+
+// Не даём подхвату заново включить уже снятый заказ.
+func (s *Server) resumeRefunds(ctx context.Context, rewardIDs []string) bool {
+	if s.queue == nil {
+		return true
+	}
+	s.refundMu.Lock()
+	defer s.refundMu.Unlock()
+	pending, err := s.queue.PendingRefunds()
+	if err != nil {
+		s.log.Error("не прочитал журнал возвратов", "ошибка", err)
+		return false
+	}
+	active := map[string]bool{}
+	for _, id := range rewardIDs {
+		active[id] = true
+	}
+	for _, it := range pending {
+		s.markSeen(it.RedemptionID)
+	}
+	for _, it := range pending {
+		if ctx.Err() != nil {
+			return false
+		}
+		if _, sending := s.activeActions.Load(it.RedemptionID); sending {
+			continue
+		}
+		if !active[it.RewardID] {
+			continue
+		}
+		qctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		status, err := s.twitch.RedemptionStatus(qctx, it.RewardID, it.RedemptionID)
+		if err != nil {
+			s.state.NotifyError(err)
+		} else {
+			switch status {
+			case "UNFULFILLED":
+				if it.Fulfill {
+					if err := s.twitch.FulfillRedemption(qctx, it.RewardID, it.RedemptionID); err != nil {
+						s.state.NotifyError(err)
+					} else {
+						s.state.SetRedemptionStatus(it.RedemptionID, app.OrderFulfilled)
+						s.finishRefund(it.RedemptionID)
+					}
+				} else if s.refund(qctx, it.Item, "повтор возврата") {
+					s.finishRefund(it.RedemptionID)
+				}
+			case "CANCELED":
+				s.state.SetRedemptionStatus(it.RedemptionID, app.OrderRefunded)
+				s.finishRefund(it.RedemptionID)
+			case "FULFILLED":
+				s.state.SetRedemptionStatus(it.RedemptionID, app.OrderFulfilled)
+				if !it.Fulfill {
+					s.state.NotifyWarn(errs.TwitchRefund, i18n.F("Заказ %s уже выполнен на Twitch. Баллы не возвращены.", it.Requester))
+				}
+				s.finishRefund(it.RedemptionID)
+			}
+		}
+		cancel()
+	}
+	return true
 }

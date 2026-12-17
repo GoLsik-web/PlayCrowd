@@ -1,15 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <!-- Знак songrequest: пластинка с лаймовым кантом и наклейкой «играть». -->
-  <defs>
-    <radialGradient id="v" cx="50%" cy="50%" r="50%">
-      <stop offset="20%" stop-color="#20251a"/>
-      <stop offset="100%" stop-color="#050604"/>
-    </radialGradient>
-  </defs>
-  <circle cx="32" cy="32" r="30" fill="url(#v)"/>
-  <circle cx="32" cy="32" r="21" fill="none" stroke="#ffffff" stroke-opacity=".08"/>
-  <circle cx="32" cy="32" r="25" fill="none" stroke="#ffffff" stroke-opacity=".08"/>
-  <circle cx="32" cy="32" r="28.5" fill="none" stroke="#c8f751" stroke-width="3"/>
-  <circle cx="32" cy="32" r="12.5" fill="#c8f751"/>
-  <path d="M28.4 26.8 L38 32 L28.4 37.2 Z" fill="#0d1204"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" rx="10" fill="#090b0d"/><path d="M30 11 A13 13 0 1 0 30 29" fill="none" stroke="#c8f751" stroke-width="6.5" stroke-linecap="round"/><path d="M16 13L28 20 16 27Z" fill="white"/></svg>

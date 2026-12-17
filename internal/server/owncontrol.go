@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"time"
 
 	"songrequest/internal/errs"
 	"songrequest/internal/smtc"
@@ -94,6 +95,7 @@ func (s *Server) nextOwn(ctx context.Context) error {
 	} else {
 		s.ownPaused.Store(false)
 		s.log.Info("своя музыка: следующий трек через панель Windows")
+		s.wakeOwn(160 * time.Millisecond)
 		return nil
 	}
 	if s.spotify == nil || !s.spotify.Connected() {
@@ -105,6 +107,7 @@ func (s *Server) nextOwn(ctx context.Context) error {
 	// Переключение снимает паузу само: Spotify начинает играть следующий трек.
 	s.ownPaused.Store(false)
 	s.log.Info("своя музыка: следующий трек")
+	s.wakeOwn(250 * time.Millisecond)
 	return nil
 }
 
@@ -115,6 +118,7 @@ func (s *Server) prevOwn(ctx context.Context) error {
 	} else {
 		s.ownPaused.Store(false)
 		s.log.Info("своя музыка: предыдущий трек через панель Windows")
+		s.wakeOwn(160 * time.Millisecond)
 		return nil
 	}
 	if s.spotify == nil || !s.spotify.Connected() {
